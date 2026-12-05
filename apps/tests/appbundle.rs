@@ -19,7 +19,7 @@ struct State {
     fetched: Vec<String>,
     published: Vec<String>,
     imports: Vec<String>,
-    launches: Vec<(String, String)>,
+    launches: Vec<(String, String, vshell::LaunchDestination)>,
     errors: Vec<String>,
     logs: Vec<(u8, String)>,
 }
@@ -120,6 +120,7 @@ pub mod async_fs {
     }
 }
 pub mod vshell {
+    #[derive(Debug, PartialEq, Eq)]
     pub enum LaunchDestination {
         Headless,
         NewShell3,
@@ -128,9 +129,9 @@ pub mod vshell {
     pub fn launch_with_destination(
         path: &str,
         script: &str,
-        _: LaunchDestination,
+        destination: LaunchDestination,
     ) -> Result<(), i32> {
-        super::state(|s| s.launches.push((path.into(), script.into())));
+        super::state(|s| s.launches.push((path.into(), script.into(), destination)));
         Ok(())
     }
 }
@@ -203,20 +204,20 @@ fn missing_sqlite_fails_before_downloading_or_launching_codex() {
 #[test]
 fn codex_pull_succeeds_without_xerj_and_installs_neither_xerj_archive() {
     for no_fs in [false, true] {
-        reset(&["codex", "sqlite", "lily2vec", "ptts"]);
+        reset(&["codex", "sqlite", "lily2vec", "ptts", "callex"]);
         state(|s| s.no_fs = no_fs);
         run(pullbot::drain(b"pull codex\n"));
         state(|s| {
             assert!(s.errors.is_empty(), "{:?}", s.errors);
-            assert_eq!(s.fetched, ["sqlite.bp", "lily2vec.bp", "ptts.bp", "codex.bp"]);
+            assert_eq!(s.fetched, ["sqlite.bp", "lily2vec.bp", "ptts.bp", "callex.bp", "codex.bp"]);
             assert_eq!(s.imports, [if no_fs {
-                "sqlite.bp\nlily2vec.bp\nptts.bp\ncodex.bp"
+                "sqlite.bp\nlily2vec.bp\nptts.bp\ncallex.bp\ncodex.bp"
             } else {
-                "common/dl/apps/sqlite.bp\ncommon/dl/apps/lily2vec.bp\ncommon/dl/apps/ptts.bp\ncommon/dl/apps/codex.bp"
+                "common/dl/apps/sqlite.bp\ncommon/dl/apps/lily2vec.bp\ncommon/dl/apps/ptts.bp\ncommon/dl/apps/callex.bp\ncommon/dl/apps/codex.bp"
             }]);
             assert_eq!(s.launches, [(if no_fs { "codex.bp" } else {
                 "common/dl/apps/codex.bp"
-            }.into(), String::new())]);
+            }.into(), String::new(), vshell::LaunchDestination::CurrentShell)]);
         });
     }
 }
@@ -255,6 +256,58 @@ fn missing_ptts_fails_before_downloading_or_launching_codex() {
 }
 
 #[test]
+fn missing_callex_fails_before_downloading_or_launching_codex() {
+    reset(&["codex", "sqlite", "lily2vec", "ptts"]);
+    run(pullbot::drain(b"pull codex\n"));
+    state(|s| {
+        assert_eq!(s.errors, ["codex: required callex.bp unavailable in app catalog"]);
+        assert!(s.fetched.is_empty() && s.imports.is_empty() && s.launches.is_empty());
+    });
+}
+
+#[test]
+fn callex_launches_headless_from_its_own_catalog_entry() {
+    for no_fs in [false, true] {
+        reset(&["callex"]);
+        state(|s| s.no_fs = no_fs);
+        run(pullbot::drain(b"launch --headless callex\n"));
+        state(|s| {
+            assert!(s.errors.is_empty(), "{:?}", s.errors);
+            assert_eq!(s.fetched, ["callex.bp"]);
+            let path = if no_fs {
+                assert_eq!(s.imports, ["callex.bp"]);
+                "callex.bp"
+            } else {
+                assert_eq!(s.published, ["common/dl/apps/callex.bp"]);
+                "common/dl/apps/callex.bp"
+            };
+            assert_eq!(
+                s.launches,
+                [(path.into(), String::new(), vshell::LaunchDestination::Headless)]
+            );
+        });
+    }
+}
+
+#[test]
+fn callex_can_be_installed_on_its_own_without_starting_it() {
+    for no_fs in [false, true] {
+        reset(&["callex"]);
+        state(|s| s.no_fs = no_fs);
+        run(pullbot::drain(b"install callex\n"));
+        state(|s| {
+            assert!(s.errors.is_empty() && s.launches.is_empty());
+            assert_eq!(s.fetched, ["callex.bp"]);
+            assert_eq!(s.imports, [if no_fs {
+                "callex.bp"
+            } else {
+                "common/dl/apps/callex.bp"
+            }]);
+        });
+    }
+}
+
+#[test]
 fn ptts_on_its_own_does_not_request_codex_or_xerj() {
     reset(&["ptts"]);
     run(pullbot::drain(b"install ptts\n"));
@@ -278,8 +331,8 @@ fn lily_on_its_own_does_not_request_codex() {
 
 #[test]
 fn any_unavailable_member_reports_the_member_and_prevents_install_and_launch() {
-    for member in ["sqlite.bp", "lily2vec.bp", "ptts.bp", "codex.bp"] {
-        reset(&["codex", "sqlite", "lily2vec", "ptts"]);
+    for member in ["sqlite.bp", "lily2vec.bp", "ptts.bp", "callex.bp", "codex.bp"] {
+        reset(&["codex", "sqlite", "lily2vec", "ptts", "callex"]);
         state(|s| s.fail_fetch = Some(member.into()));
         run(pullbot::drain(b"pull codex\n"));
         state(|s| {
@@ -296,34 +349,34 @@ fn any_unavailable_member_reports_the_member_and_prevents_install_and_launch() {
 
 #[test]
 fn bundle_installs_all_before_launching_only_codex_with_original_script() {
-    reset(&["codex", "sqlite", "xerj", "xerj-service", "lily2vec", "ptts"]);
+    reset(&["codex", "sqlite", "xerj", "xerj-service", "lily2vec", "ptts", "callex"]);
     run(pullbot::drain(b"launch --sh3 codex -- ide-endpoint 42\n"));
     state(|s| {
         assert!(s.errors.is_empty());
         assert_eq!(
             s.fetched,
-            ["sqlite.bp", "lily2vec.bp", "ptts.bp", "codex.bp"]
+            ["sqlite.bp", "lily2vec.bp", "ptts.bp", "callex.bp", "codex.bp"]
         );
         assert_eq!(
             s.imports,
             [
-                "common/dl/apps/sqlite.bp\ncommon/dl/apps/lily2vec.bp\ncommon/dl/apps/ptts.bp\ncommon/dl/apps/codex.bp"
+                "common/dl/apps/sqlite.bp\ncommon/dl/apps/lily2vec.bp\ncommon/dl/apps/ptts.bp\ncommon/dl/apps/callex.bp\ncommon/dl/apps/codex.bp"
             ]
         );
         assert_eq!(
             s.launches,
-            [("common/dl/apps/codex.bp".into(), "ide-endpoint 42\n".into())]
+            [("common/dl/apps/codex.bp".into(), "ide-endpoint 42\n".into(), vshell::LaunchDestination::NewShell3)]
         );
     });
 }
 
 #[test]
 fn install_only_imports_the_complete_bundle_without_launching() {
-    reset(&["codex", "sqlite", "lily2vec", "ptts"]);
+    reset(&["codex", "sqlite", "lily2vec", "ptts", "callex"]);
     run(pullbot::drain(b"install codex\n"));
     state(|s| {
-        assert_eq!(s.fetched, ["sqlite.bp", "lily2vec.bp", "ptts.bp", "codex.bp"]);
-        assert_eq!(s.imports, ["common/dl/apps/sqlite.bp\ncommon/dl/apps/lily2vec.bp\ncommon/dl/apps/ptts.bp\ncommon/dl/apps/codex.bp"]);
+        assert_eq!(s.fetched, ["sqlite.bp", "lily2vec.bp", "ptts.bp", "callex.bp", "codex.bp"]);
+        assert_eq!(s.imports, ["common/dl/apps/sqlite.bp\ncommon/dl/apps/lily2vec.bp\ncommon/dl/apps/ptts.bp\ncommon/dl/apps/callex.bp\ncommon/dl/apps/codex.bp"]);
         assert!(s.errors.is_empty() && s.launches.is_empty());
     });
 }
@@ -376,7 +429,7 @@ fn interactive_fetch_returns_the_same_missing_member_status() {
 
 #[test]
 fn failed_verification_and_failed_import_do_not_launch() {
-    reset(&["codex", "sqlite", "xerj", "xerj-service", "lily2vec", "ptts"]);
+    reset(&["codex", "sqlite", "xerj", "xerj-service", "lily2vec", "ptts", "callex"]);
     let hash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
     state(|s| {
         s.catalog = s
@@ -388,7 +441,7 @@ fn failed_verification_and_failed_import_do_not_launch() {
         assert!(s.errors[0].contains("codex.bp unavailable: Blueprint SHA-256 mismatch"));
         assert!(s.imports.is_empty() && s.launches.is_empty());
     });
-    reset(&["codex", "sqlite", "xerj", "xerj-service", "lily2vec", "ptts"]);
+    reset(&["codex", "sqlite", "xerj", "xerj-service", "lily2vec", "ptts", "callex"]);
     state(|s| s.fail_import = true);
     run(pullbot::drain(b"pull codex\n"));
     state(|s| {
@@ -406,7 +459,7 @@ fn no_filesystem_installs_bundle_in_ram_and_launches_by_archive() {
         assert!(s.errors.is_empty(), "{:?}", s.errors);
         assert!(s.published.is_empty());
         assert_eq!(s.imports, ["xerj.bp\nxerj-service.bp"]);
-        assert_eq!(s.launches, [("xerj-service.bp".into(), "hello\n".into())]);
+        assert_eq!(s.launches, [("xerj-service.bp".into(), "hello\n".into(), vshell::LaunchDestination::CurrentShell)]);
     });
 }
 
