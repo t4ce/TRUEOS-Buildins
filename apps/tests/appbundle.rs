@@ -202,18 +202,18 @@ fn missing_sqlite_fails_before_downloading_or_launching_codex() {
 }
 
 #[test]
-fn codex_pull_succeeds_without_xerj_and_installs_neither_xerj_archive() {
+fn codex_pull_succeeds_without_lily_or_xerj() {
     for no_fs in [false, true] {
-        reset(&["codex", "sqlite", "lily2vec", "ptts", "callex"]);
+        reset(&["codex", "sqlite", "ptts", "callex"]);
         state(|s| s.no_fs = no_fs);
         run(pullbot::drain(b"pull codex\n"));
         state(|s| {
             assert!(s.errors.is_empty(), "{:?}", s.errors);
-            assert_eq!(s.fetched, ["sqlite.bp", "lily2vec.bp", "ptts.bp", "callex.bp", "codex.bp"]);
+            assert_eq!(s.fetched, ["sqlite.bp", "ptts.bp", "callex.bp", "codex.bp"]);
             assert_eq!(s.imports, [if no_fs {
-                "sqlite.bp\nlily2vec.bp\nptts.bp\ncallex.bp\ncodex.bp"
+                "sqlite.bp\nptts.bp\ncallex.bp\ncodex.bp"
             } else {
-                "common/dl/apps/sqlite.bp\ncommon/dl/apps/lily2vec.bp\ncommon/dl/apps/ptts.bp\ncommon/dl/apps/callex.bp\ncommon/dl/apps/codex.bp"
+                "common/dl/apps/sqlite.bp\ncommon/dl/apps/ptts.bp\ncommon/dl/apps/callex.bp\ncommon/dl/apps/codex.bp"
             }]);
             assert_eq!(s.launches, [(if no_fs { "codex.bp" } else {
                 "common/dl/apps/codex.bp"
@@ -236,18 +236,8 @@ fn xerj_service_still_requires_its_engine_before_downloading_or_launching() {
 }
 
 #[test]
-fn missing_lily_fails_before_downloading_or_launching_codex() {
-    reset(&["codex", "sqlite", "ptts"]);
-    run(pullbot::drain(b"pull codex\n"));
-    state(|s| {
-        assert_eq!(s.errors, ["codex: required lily2vec.bp unavailable in app catalog"]);
-        assert!(s.fetched.is_empty() && s.imports.is_empty() && s.launches.is_empty());
-    });
-}
-
-#[test]
 fn missing_ptts_fails_before_downloading_or_launching_codex() {
-    reset(&["codex", "sqlite", "lily2vec"]);
+    reset(&["codex", "sqlite", "callex"]);
     run(pullbot::drain(b"pull codex\n"));
     state(|s| {
         assert_eq!(s.errors, ["codex: required ptts.bp unavailable in app catalog"]);
@@ -257,7 +247,7 @@ fn missing_ptts_fails_before_downloading_or_launching_codex() {
 
 #[test]
 fn missing_callex_fails_before_downloading_or_launching_codex() {
-    reset(&["codex", "sqlite", "lily2vec", "ptts"]);
+    reset(&["codex", "sqlite", "ptts"]);
     run(pullbot::drain(b"pull codex\n"));
     state(|s| {
         assert_eq!(s.errors, ["codex: required callex.bp unavailable in app catalog"]);
@@ -331,8 +321,8 @@ fn lily_on_its_own_does_not_request_codex() {
 
 #[test]
 fn any_unavailable_member_reports_the_member_and_prevents_install_and_launch() {
-    for member in ["sqlite.bp", "lily2vec.bp", "ptts.bp", "callex.bp", "codex.bp"] {
-        reset(&["codex", "sqlite", "lily2vec", "ptts", "callex"]);
+    for member in ["sqlite.bp", "ptts.bp", "callex.bp", "codex.bp"] {
+        reset(&["codex", "sqlite", "ptts", "callex"]);
         state(|s| s.fail_fetch = Some(member.into()));
         run(pullbot::drain(b"pull codex\n"));
         state(|s| {
@@ -355,12 +345,12 @@ fn bundle_installs_all_before_launching_only_codex_with_original_script() {
         assert!(s.errors.is_empty());
         assert_eq!(
             s.fetched,
-            ["sqlite.bp", "lily2vec.bp", "ptts.bp", "callex.bp", "codex.bp"]
+            ["sqlite.bp", "ptts.bp", "callex.bp", "codex.bp"]
         );
         assert_eq!(
             s.imports,
             [
-                "common/dl/apps/sqlite.bp\ncommon/dl/apps/lily2vec.bp\ncommon/dl/apps/ptts.bp\ncommon/dl/apps/callex.bp\ncommon/dl/apps/codex.bp"
+                "common/dl/apps/sqlite.bp\ncommon/dl/apps/ptts.bp\ncommon/dl/apps/callex.bp\ncommon/dl/apps/codex.bp"
             ]
         );
         assert_eq!(
@@ -372,11 +362,11 @@ fn bundle_installs_all_before_launching_only_codex_with_original_script() {
 
 #[test]
 fn install_only_imports_the_complete_bundle_without_launching() {
-    reset(&["codex", "sqlite", "lily2vec", "ptts", "callex"]);
+    reset(&["codex", "sqlite", "ptts", "callex"]);
     run(pullbot::drain(b"install codex\n"));
     state(|s| {
-        assert_eq!(s.fetched, ["sqlite.bp", "lily2vec.bp", "ptts.bp", "callex.bp", "codex.bp"]);
-        assert_eq!(s.imports, ["common/dl/apps/sqlite.bp\ncommon/dl/apps/lily2vec.bp\ncommon/dl/apps/ptts.bp\ncommon/dl/apps/callex.bp\ncommon/dl/apps/codex.bp"]);
+        assert_eq!(s.fetched, ["sqlite.bp", "ptts.bp", "callex.bp", "codex.bp"]);
+        assert_eq!(s.imports, ["common/dl/apps/sqlite.bp\ncommon/dl/apps/ptts.bp\ncommon/dl/apps/callex.bp\ncommon/dl/apps/codex.bp"]);
         assert!(s.errors.is_empty() && s.launches.is_empty());
     });
 }
