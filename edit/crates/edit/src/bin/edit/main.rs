@@ -20,6 +20,8 @@ mod localization;
 #[cfg(any(target_os = "trueos", test))]
 mod printing;
 mod settings;
+#[cfg(any(target_os = "trueos", test))]
+mod speak;
 #[cfg(feature = "ide")]
 mod ide;
 #[cfg(all(feature = "ide", target_os = "trueos"))]
@@ -202,6 +204,13 @@ fn run() -> apperr::Result<()> {
             let read_timeout = vt_parser.read_timeout().min(tui.read_timeout());
             #[cfg(target_os = "trueos")]
             let read_timeout = state.printing.read_timeout(read_timeout);
+            #[cfg(target_os = "trueos")]
+            let read_timeout = state.speech.read_timeout(read_timeout);
+            #[cfg(target_os = "trueos")]
+            if let Err(message) = state.speech.poll() {
+                state.add_error(stdext::platform::io::Error::other(message).into());
+                tui.invalidate_terminal();
+            }
             #[cfg(target_os = "trueos")]
             if state.printing.poll() {
                 tui.invalidate_terminal();

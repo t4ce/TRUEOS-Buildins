@@ -30,6 +30,10 @@ acceptance, and completion. Closing the dialog keeps the job running; choosing
 Print A4 again while it is active reopens its status. **Ctrl+P** retains Go To
 File.
 
+Select text and choose **Help → Speak** to read it aloud using an already
+running ptts Blueprint. Edit does not start ptts. The selection must fit within
+ptts's 16 KiB UTF-8 limit; speech uses the answer start sound and the done sound.
+
 `assets/edit.png` is a transparent 128×128 raster of `assets/edit.svg`. The
 build decodes the PNG on the host and embeds its RGBA bytes, so the editor
 needs no image decoder at runtime.

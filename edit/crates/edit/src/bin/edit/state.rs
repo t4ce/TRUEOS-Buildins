@@ -127,6 +127,8 @@ pub struct OscTitleFileStatus {
 
 pub struct State {
     #[cfg(target_os = "trueos")]
+    pub speech: crate::speak::SpeechState,
+    #[cfg(target_os = "trueos")]
     pub printing: crate::printing::PrintState,
     #[cfg(target_os = "trueos")]
     pub font_size: crate::font_size::FontSize,
@@ -193,6 +195,8 @@ pub struct State {
 impl State {
     pub fn new() -> apperr::Result<Self> {
         Ok(Self {
+            #[cfg(target_os = "trueos")]
+            speech: Default::default(),
             #[cfg(target_os = "trueos")]
             printing: Default::default(),
             #[cfg(target_os = "trueos")]

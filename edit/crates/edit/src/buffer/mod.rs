@@ -2810,6 +2810,11 @@ impl TextBuffer {
         Some(self.extract_selection(delete))
     }
 
+    /// Returns the selected text, including selections made by search.
+    pub fn selected_text(&mut self) -> Option<Vec<u8>> {
+        self.has_selection().then(|| self.extract_selection(false))
+    }
+
     /// Returns the current selection anchors, or `None` if there
     /// is no selection. The returned logical positions are sorted.
     pub fn selection_range(&self) -> Option<(Cursor, Cursor)> {

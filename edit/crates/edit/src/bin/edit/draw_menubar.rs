@@ -217,6 +217,18 @@ fn draw_menu_help(ctx: &mut Context, state: &mut State) {
     if ctx.menubar_menu_button(loc(LocId::HelpAbout), 'A', vk::NULL) {
         state.wants_about = true;
     }
+    #[cfg(target_os = "trueos")]
+    if ctx.menubar_menu_button("Speak", 'S', vk::NULL) {
+        let selection = state
+            .documents
+            .active()
+            .and_then(|doc| doc.buffer.borrow_mut().selected_text());
+        if let Some(text) = selection {
+            if let Err(message) = state.speech.start(&text) {
+                error_log_add(ctx, state, stdext::platform::io::Error::other(message).into());
+            }
+        }
+    }
     ctx.menubar_menu_end();
 }
 
