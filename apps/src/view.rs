@@ -39,6 +39,10 @@ impl View {
         }
     }
 
+    pub(crate) fn invalidate(&mut self) {
+        self.painted = None;
+    }
+
     pub(crate) fn draw(&mut self, apps: &[OnlineApp], query: &str, selected: usize, message: &str) -> io::Result<()> {
         self.draw_to(&mut io::stdout().lock(), terminal::size()?, apps, query, selected, message)
     }
@@ -82,7 +86,7 @@ impl View {
             }
             queue!(bytes, MoveTo(0,height.saturating_sub(2)), SetForegroundColor(Color::Grey), SetAttribute(Attribute::Bold),
                 Print("fetched".chars().take(width as usize).collect::<String>()), ResetColor, SetForegroundColor(Color::DarkGrey),
-                Print(" · Hover select · Click/Enter launch · Space fetch · Esc quit".chars().take((width as usize).saturating_sub(7)).collect::<String>()), ResetColor)?;
+                Print(" · R Reload · Space Download · Esc Quit".chars().take((width as usize).saturating_sub(7)).collect::<String>()), ResetColor)?;
         } else if selection_changed {
             self.marker(&mut bytes, width, &ids, start, self.painted.as_ref().unwrap().selected, false)?;
         }

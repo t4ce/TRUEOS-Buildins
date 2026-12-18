@@ -63,7 +63,7 @@ async fn run() -> Result<Option<String>, String> {
     let mut message = match fetched::load().await {
         Ok(names) => {
             view.set_fetched(names);
-            String::from("Click an app to download and launch; Space adds it to AppDB without starting.")
+            String::from("Click/Enter the app to download and launch;")
         }
         Err(error) => error,
     };
@@ -82,6 +82,7 @@ async fn run() -> Result<Option<String>, String> {
             let ids = visible(&apps, &query);
             let mut launch = false;
             let mut save = false;
+            let mut reload = false;
             match event::read().map_err(|e|e.to_string())? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => {
                     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') { return Ok(None); }
@@ -92,6 +93,7 @@ async fn run() -> Result<Option<String>, String> {
                         KeyCode::Left => selected = selected.saturating_sub(1),
                         KeyCode::Right => selected = (selected + 1).min(ids.len().saturating_sub(1)),
                         KeyCode::Char(' ') => save = true,
+                        KeyCode::Char('R') => reload = true,
                         KeyCode::PageUp => selected = selected.saturating_sub(mouse::page_size(terminal::size().map_err(|e|e.to_string())?.1)),
                         KeyCode::PageDown => selected = (selected + mouse::page_size(terminal::size().map_err(|e|e.to_string())?.1)).min(ids.len().saturating_sub(1)),
                         KeyCode::Backspace => { query.pop(); selected = 0; }
@@ -116,7 +118,28 @@ async fn run() -> Result<Option<String>, String> {
                 _ => {}
             }
             dirty |= selected != previous_selected || query != previous_query;
-            if launch || save {
+            if reload {
+                view.draw(&apps, &query, selected, "Reloading catalog…").map_err(|e|e.to_string())?;
+                dirty = true;
+                match fetch::bytes(CATALOG, fetch::CATALOG_LIMIT).await {
+                    Ok(html) => {
+                        match core::str::from_utf8(&html) {
+                            Ok(text) => {
+                                apps = catalog::parse(text);
+                                let new_ids = visible(&apps, &query);
+                                selected = selected.min(new_ids.len().saturating_sub(1));
+                                view.invalidate();
+                                if let Ok(names) = fetched::load().await {
+                                    view.set_fetched(names);
+                                }
+                                message = String::from("Reloaded catalog.");
+                            }
+                            Err(error) => message = error.to_string(),
+                        }
+                    }
+                    Err(error) => message = format!("{error} · R Reload / Esc Quit"),
+                }
+            } else if launch || save {
                 if let Some(id) = ids.get(selected) {
                     let app = &apps[*id];
                     view.draw(&apps,&query,selected,&format!("Downloading {}…",app.name)).map_err(|e|e.to_string())?;
