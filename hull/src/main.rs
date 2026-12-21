@@ -1202,6 +1202,41 @@ fn main() {
             }
         }
     }
+const START_PAGE_HTML: &str = r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TRUEOS Hull</title>
+<style>
+  body { background: #0f1115; color: #e8ecf2; font-family: sans-serif; margin: 0; padding: 48px 24px; text-align: center; }
+  .logo { font-size: 32px; font-weight: bold; letter-spacing: 2px; margin-bottom: 8px; }
+  .sub { color: #8c96a8; font-size: 14px; margin-bottom: 28px; }
+  form { display: inline-block; }
+  input[type="text"] { width: 320px; padding: 10px 14px; font-size: 15px; border: 1px solid #303644; border-radius: 6px; background: #171b22; color: #e8ecf2; }
+  button { padding: 10px 18px; font-size: 15px; margin-left: 8px; border: 0; border-radius: 6px; background: #3b82f6; color: #fff; cursor: pointer; }
+  .links { margin-top: 24px; font-size: 13px; color: #8c96a8; }
+  .links a { color: #7aa7ff; margin: 0 10px; text-decoration: none; }
+</style>
+</head>
+<body>
+  <div class="logo">TRUEOS · HULL</div>
+  <div class="sub">Embedded start page (no JavaScript)</div>
+  <form action="https://html.duckduckgo.com/html/" method="get">
+    <input type="text" name="q" placeholder="Search the web (DuckDuckGo HTML)..." autofocus>
+    <button type="submit">Search</button>
+  </form>
+  <div class="links">
+    <a href="https://html.duckduckgo.com/html/">DuckDuckGo HTML</a>
+    <a href="https://trueos.eu/">trueos.eu</a>
+  </div>
+</body>
+</html>
+"#;
+
+    if app.queued_urls.is_empty() {
+        app.document = Some(rp5::parse(START_PAGE_HTML));
+        app.page_url = String::from("about:blank");
+    }
     app.console = match console::Console::start() {
         Ok(Some(console)) => Some(console),
         Ok(None) => {
