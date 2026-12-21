@@ -27,12 +27,14 @@ struct Image {
     width: u32,
     height: u32,
     rgba: Vec<u8>,
+    is_opaque: bool,
 }
 
 struct OpenFrame {
     frame: Frame,
     view: View,
     image: Image,
+    scratch_viewport: Vec<u8>,
     source: String,
     alignment: Alignment,
     hit_testable: bool,
@@ -354,14 +356,14 @@ fn open_default_frame(frames: &mut Vec<OpenFrame>) {
     const DEFAULT_GALLERY: &str = "apps/common/images";
     const WIDTH: u32 = 640;
     const HEIGHT: u32 = 480;
-    let image = Image {
+    let mut image = Image {
         format: None,
         width: WIDTH,
         height: HEIGHT,
         rgba: vec![0x78; WIDTH as usize * HEIGHT as usize * 4],
+        is_opaque: true,
     };
     // The placeholder is deliberately opaque neutral gray.
-    let mut image = image;
     for alpha in image.rgba.iter_mut().skip(3).step_by(4) {
         *alpha = u8::MAX;
     }
@@ -393,7 +395,7 @@ fn open_default_frame(frames: &mut Vec<OpenFrame>) {
         Alignment::Center,
     );
     view.letterbox = true;
-    if present(&mut open.frame, view, &image).is_ok() {
+    if present(&mut open.frame, view, &image, &mut open.scratch_viewport).is_ok() {
         open.view = view;
         open.image = image;
         open.source = source;
@@ -482,13 +484,15 @@ fn open_decoded_image(
     if let Err(error) = frame.register_context_menu(&print_menu(source != "<empty>")) {
         return Err(suspended(view, image, format!("print menu error={error:?}")));
     }
-    if let Err(error) = present(&mut frame, view, &image) {
+    let mut scratch_viewport = Vec::new();
+    if let Err(error) = present(&mut frame, view, &image, &mut scratch_viewport) {
         return Err(suspended(view, image, format!("present error={error:?}")));
     }
     Ok(OpenFrame {
         frame,
         view,
         image,
+        scratch_viewport,
         source,
         alignment,
         hit_testable,
@@ -610,32 +614,56 @@ fn aligned_position(
     }
 }
 
-fn present(frame: &mut Frame, view: View, image: &Image) -> Result<(), Ui4Error> {
+fn present(
+    frame: &mut Frame,
+    view: View,
+    image: &Image,
+    scratch: &mut Vec<u8>,
+) -> Result<(), Ui4Error> {
     if view.viewport_width == image.width
         && view.viewport_height == image.height
         && view.scale == 1.0
         && view.offset_x == 0.0
         && view.offset_y == 0.0
-        && image.rgba.chunks_exact(4).all(|pixel| pixel[3] == 255)
+        && image.is_opaque
     {
         frame.begin(rgba(0, 0, 0, 255))?;
         frame.write_opaque_rgba8(&image.rgba)?;
         return frame.publish(Damage::full(frame.width(), frame.height()));
     }
-    let mut viewport = vec![0u8; view.viewport_width as usize * view.viewport_height as usize * 4];
-    for alpha in viewport.iter_mut().skip(3).step_by(4) {
+    let viewport_len = view.viewport_width as usize * view.viewport_height as usize * 4;
+    if let Some((crop_x, crop_y)) = view.native_full_crop()
+        && image.is_opaque
+    {
+        scratch.resize(viewport_len, 0);
+        let row_bytes = view.viewport_width as usize * 4;
+        let src_stride = image.width as usize * 4;
+        for row in 0..view.viewport_height as usize {
+            let src_start = (crop_y as usize + row) * src_stride + crop_x as usize * 4;
+            let dst_start = row * row_bytes;
+            scratch[dst_start..dst_start + row_bytes]
+                .copy_from_slice(&image.rgba[src_start..src_start + row_bytes]);
+        }
+        frame.begin(rgba(0, 0, 0, 255))?;
+        frame.write_opaque_rgba8(scratch.as_slice())?;
+        return frame.publish(Damage::full(frame.width(), frame.height()));
+    }
+
+    scratch.clear();
+    scratch.resize(viewport_len, 0);
+    for alpha in scratch.iter_mut().skip(3).step_by(4) {
         *alpha = u8::MAX;
     }
 
     if view.letterbox {
-        paint_letterboxed(viewport.as_mut_slice(), view, image);
+        paint_letterboxed(scratch.as_mut_slice(), view, image);
     } else if view.scale != 1.0 {
         for y in 0..view.viewport_height as usize {
             for x in 0..view.viewport_width as usize {
                 if let Some((source_x, source_y)) = view.source_at(x, y) {
                     let source = (source_y * image.width as usize + source_x) * 4;
                     let destination = (y * view.viewport_width as usize + x) * 4;
-                    viewport[destination..destination + 4]
+                    scratch[destination..destination + 4]
                         .copy_from_slice(&image.rgba[source..source + 4]);
                 }
             }
@@ -656,23 +684,25 @@ fn present(frame: &mut Frame, view: View, image: &Image) -> Result<(), Ui4Error>
             let destination_start =
                 ((destination_y + row) * view.viewport_width as usize + destination_x) * 4;
             let byte_len = copy_width * 4;
-            viewport[destination_start..destination_start + byte_len]
+            scratch[destination_start..destination_start + byte_len]
                 .copy_from_slice(&image.rgba[source_start..source_start + byte_len]);
         }
     }
 
-    // PNG pixels are straight-alpha; the opaque viewer composites onto black.
-    for pixel in viewport.chunks_exact_mut(4) {
-        if pixel[3] != 255 {
-            let alpha = pixel[3] as u16;
-            for channel in &mut pixel[..3] {
-                *channel = ((*channel as u16 * alpha + 127) / 255) as u8;
+    if !image.is_opaque {
+        // PNG pixels are straight-alpha; the opaque viewer composites onto black.
+        for pixel in scratch.chunks_exact_mut(4) {
+            if pixel[3] != 255 {
+                let alpha = pixel[3] as u16;
+                for channel in &mut pixel[..3] {
+                    *channel = ((*channel as u16 * alpha + 127) / 255) as u8;
+                }
+                pixel[3] = 255;
             }
-            pixel[3] = 255;
         }
     }
     frame.begin(rgba(0, 0, 0, 255))?;
-    frame.write_opaque_rgba8(viewport.as_slice())?;
+    frame.write_opaque_rgba8(scratch.as_slice())?;
     frame.publish(Damage::full(frame.width(), frame.height()))
 }
 
@@ -893,7 +923,14 @@ fn service_frames(frames: &mut Vec<OpenFrame>) {
                     ),
                 }
             }
-            if repaint && let Err(error) = present(&mut open.frame, open.view, &open.image) {
+            if repaint
+                && let Err(error) = present(
+                    &mut open.frame,
+                    open.view,
+                    &open.image,
+                    &mut open.scratch_viewport,
+                )
+            {
                 logl::log(level::WARN, format_args!("img: repaint error={error:?}"));
             }
         }
@@ -982,8 +1019,25 @@ fn decode_media(format: vmedia::ImageFormat, bytes: &[u8]) -> Result<Image, Stri
         },
         width: decoded.info.width,
         height: decoded.info.height,
-        rgba: decoded.rgba,
+        rgba: {
+            let mut rgba = decoded.rgba;
+            precomposite_onto_black(&mut rgba);
+            rgba
+        },
+        is_opaque: true,
     })
+}
+
+fn precomposite_onto_black(rgba: &mut [u8]) {
+    for pixel in rgba.chunks_exact_mut(4) {
+        if pixel[3] != 255 {
+            let alpha = pixel[3] as u16;
+            for channel in &mut pixel[..3] {
+                *channel = ((*channel as u16 * alpha + 127) / 255) as u8;
+            }
+            pixel[3] = 255;
+        }
+    }
 }
 
 fn image_from_rgba(width: u32, height: u32, mut rgba: Vec<u8>) -> Result<Image, String> {
@@ -1000,6 +1054,7 @@ fn image_from_rgba(width: u32, height: u32, mut rgba: Vec<u8>) -> Result<Image, 
         width,
         height,
         rgba,
+        is_opaque: true,
     })
 }
 
@@ -1061,7 +1116,7 @@ fn navigate(open: &mut OpenFrame, forward: bool) {
         open.alignment,
     );
     view.letterbox = true;
-    if let Err(error) = present(&mut open.frame, view, &image) {
+    if let Err(error) = present(&mut open.frame, view, &image, &mut open.scratch_viewport) {
         terminal_line(format!("img: present failed: {error:?}").as_str());
         return;
     }
