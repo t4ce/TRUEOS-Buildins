@@ -5,7 +5,7 @@ edition = "2024"
 publish = false
 [dependencies]
 hull-quickjs = { path = "../../crates/quickjs-engine" }
-infer = { path = "../../../../TRUEOS/vendor/infer", default-features = false }
+infer = { git = "https://github.com/t4ce/infer.git", rev = "edd2a6401bfd38d71e3d0c90ec9cdfbaba609338", default-features = false }
 rp5 = { path = "../../rp5" }
 rjqry = { path = "../../rjqry" }
 lightningcss = { version = "=1.0.0-alpha.72", default-features = false, features = ["into_owned", "substitute_variables", "trueos-native"] }

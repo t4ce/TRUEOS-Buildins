@@ -58,7 +58,7 @@ impl DavMetaData for ShareMetadata {
             return None;
         }
         Some(
-            fs::content_type_info(self.content_type)
+            trueos::content_identity::content_type_info(self.content_type)
                 .map_or("application/octet-stream", |info| info.mime_type),
         )
     }
