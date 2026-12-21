@@ -30,7 +30,7 @@ name = "trueos"
 path = "src/lib.rs"
 
 [dependencies]
-v = { path = "../trueos-v" }
+v = { path = "../../../TRUEOS-V" }
 tokio = { version = "=1.54.1", default-features = false, optional = true }
 trueos-runtime = { path = "../../../TRUEOS/crates/trueos-runtime", optional = true }
 trueos-path = { path = "../../../TRUEOS/crates/trueos-path", optional = true }

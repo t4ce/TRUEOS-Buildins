@@ -390,7 +390,7 @@ def input_roots(kernel: Path):
     names = json.loads((ROOT / "buildins.json").read_text())["buildins"]
     return [ROOT / "buildins.json", ROOT / "tools", ROOT / "vendor", *(ROOT / name for name in names),
             *(kernel / "crates" / name for name in ("trueos-io", "trueos-fs", "trueos-crypto")),
-            kernel / "vendor/infer", kernel / "crates/trueos-v/src/bp_abi.rs", kernel / "crates/trueos-v/src/worker_abi.rs",
+            kernel / "vendor/infer", kernel.parent / "TRUEOS-V/src/bp_abi.rs", kernel.parent / "TRUEOS-V/src/worker_abi.rs",
             kernel / "src/hv/blueprint/blueprint.rs", kernel / "src/hv/blueprint/prebind.rs", kernel / "src/unix_compat.rs",
             kernel / "tools/appdb-seed",
             kernel.parent / "TRUEOS-Blueprints/appbundle.json",
@@ -475,8 +475,8 @@ def cabi_contracts(path: Path):
 
 
 def verify_abi(kernel: Path, output: Path, names):
-    sdk = cabi_contracts(ROOT / "vendor/trueos-v/src/bp_abi.rs")
-    host = cabi_contracts(kernel / "crates/trueos-v/src/bp_abi.rs")
+    sdk = cabi_contracts(ROOT.parent / "TRUEOS-V/src/bp_abi.rs")
+    host = cabi_contracts(kernel.parent / "TRUEOS-V/src/bp_abi.rs")
     loader = (kernel / "src/hv/blueprint/blueprint.rs").read_text()
     unix = (kernel / "src/unix_compat.rs").read_text()
     prebind = (kernel / "src/hv/blueprint/prebind.rs").read_text()

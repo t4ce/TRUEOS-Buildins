@@ -15,6 +15,53 @@ fn begin(runtime: &mut Runtime, generation: u64, html: &str) {
         document,
     );
 }
+#[test]
+#[ignore]
+fn probe_google_search_snapshot_offline() {
+    let path = "/home/t4ce/.gemini/antigravity/brain/0737b7f1-7215-4ddb-8058-5135fee679c5/scratch/google_search.html";
+    let html = std::fs::read_to_string(path).expect("scratch google_search.html");
+    let document = rp5::parse(&html);
+    let mut scripts = Scripts::default();
+    scripts.extract(&document, "https://www.google.com/search?q=google");
+    eprintln!("extracted scripts: {}", scripts.sources.len());
+    for (i, s) in scripts.sources.iter().enumerate() {
+        eprintln!(
+            "  [{i}] type={} inline_bytes={:?} origin={}",
+            s.kind,
+            s.bytes.as_ref().map(Vec::len),
+            s.origin
+        );
+    }
+    let mut runtime = Runtime::start().unwrap();
+    runtime.update_viewport(1280, 752);
+    runtime.begin_page(
+        900,
+        "https://www.google.com/search?q=google",
+        scripts.sources,
+        document,
+    );
+    let started = Instant::now();
+    let mut seen = Vec::new();
+    let mut released = false;
+    while started.elapsed() < Duration::from_secs(5) {
+        let reports = runtime.poll();
+        for report in reports {
+            eprintln!("REPORT: {report:?}");
+            seen.push(report);
+        }
+        if !released {
+            if let Some(doc) = runtime.take_initial_document(900) {
+                eprintln!("RELEASED initial document, body_text len={}", body_text(&doc).len());
+                released = true;
+            }
+        }
+        if released && started.elapsed() > Duration::from_millis(500) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    eprintln!("done: released={released} total_reports={}", seen.len());
+}
 fn snapshot(runtime: &mut Runtime, generation: u64) -> (rp5::Document, Vec<Report>) {
     let started = Instant::now();
     let mut reports = Vec::new();

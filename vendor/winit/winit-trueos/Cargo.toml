@@ -18,5 +18,5 @@ tracing.workspace = true
 winit-core.workspace = true
 
 [target.'cfg(target_os = "trueos")'.dependencies]
-v = { path = "../../trueos-v" }
+v = { path = "../../../../TRUEOS-V" }
 trueos-runtime = { workspace = true, optional = true }

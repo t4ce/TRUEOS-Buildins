@@ -11,7 +11,7 @@ extern crate self as winit;
 #[cfg(test)]
 extern crate self as v;
 #[cfg(test)]
-#[path = "../../../../vendor/trueos-v/src/worker_abi.rs"]
+#[path = "../../../../../TRUEOS-V/src/worker_abi.rs"]
 mod worker_abi;
 
 pub mod platform {

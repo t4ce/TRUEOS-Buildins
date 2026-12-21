@@ -295,6 +295,26 @@ impl Hull {
         let Some(console) = &mut self.console else {
             return;
         };
+        console.set_page_url(&self.page_url);
+        let sync_key = (
+            self.generation,
+            self.scripts.sources.len(),
+            self.document.is_some(),
+        );
+        if console.scripts_sync_key() != sync_key {
+            let summaries = self
+                .scripts
+                .sources
+                .iter()
+                .map(|source| console::ScriptSummary {
+                    origin: source.origin.clone(),
+                    kind: source.kind.clone(),
+                    inline_bytes: source.bytes.as_ref().map(Vec::len),
+                    node_count: source.nodes.len(),
+                })
+                .collect();
+            console.set_scripts(sync_key, &self.page_url, summaries);
+        }
         let commands = match console.poll() {
             Ok(commands) => commands,
             Err(error) => {
