@@ -19,7 +19,7 @@ import build
 
 
 SDK = build.ROOT / "vendor/trueos/src/lib.rs"
-ABI = build.ROOT / "vendor/trueos-v/src/bp_abi.rs"
+ABI = build.ROOT.parent / "TRUEOS-V/src/bp_abi.rs"
 NATIVE_SYMBOLS = {"sys_alloc_aligned", "sys_dealloc"}
 
 HARNESS = r'''

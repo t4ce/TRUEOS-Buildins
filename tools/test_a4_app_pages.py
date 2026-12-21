@@ -135,8 +135,8 @@ def main():
     facade = (ROOT / "vendor/trueos/src/lib.rs").read_text()
     input_constants = "\n".join(re.findall(r"    pub const KEYBOARD_[^;]+;", facade))
     library = (ROOT / "paper/src/lib.rs").read_text().replace("#![no_std]\n", "")
-    printing = (ROOT / "vendor/trueos-v/src/vprint2d.rs").read_text()
-    a4 = (ROOT / "vendor/trueos-v/src/vprint2d/a4.rs").read_text()
+    printing = (ROOT.parent / "TRUEOS-V/src/vprint2d.rs").read_text()
+    a4 = (ROOT.parent / "TRUEOS-V/src/vprint2d/a4.rs").read_text()
     a4 = a4.split('#[cfg(test)]\n#[path = "a4_tests.rs"]', 1)[0]
     with tempfile.TemporaryDirectory(prefix="trueos-a4-apps-") as temporary:
         work = Path(temporary)

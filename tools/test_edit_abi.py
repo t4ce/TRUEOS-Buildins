@@ -24,7 +24,7 @@ def signature(source, name):
 
 class EditorAbi(unittest.TestCase):
     def test_native_terminal_declarations_match_kernel(self):
-        contract = (KERNEL / "crates/trueos-v/src/bp_abi.rs").read_text()
+        contract = (KERNEL.parent / "TRUEOS-V/src/bp_abi.rs").read_text()
         declared = set()
         for filename in ("trueos_terminal.rs", "trueos_output.rs"):
             source = (ROOT / "edit/crates/edit/src/sys" / filename).read_text()

@@ -183,7 +183,7 @@ panic="abort"
         direct = {}
         for source in [ROOT / "src/unix_compat.rs", ROOT / "src/hv/blueprint/blueprint.rs"]:
             direct.update(contracts.resolver_arms(source))
-        abi = (ROOT / "crates/trueos-v/src/bp_abi.rs").read_text()
+        abi = (ROOT.parent / "TRUEOS-V/src/bp_abi.rs").read_text()
         declared = set(re.findall(r"\bfn\s+(\w+)\(", abi))
         definitions = set()
         for source in (ROOT / "src").rglob("*.rs"):

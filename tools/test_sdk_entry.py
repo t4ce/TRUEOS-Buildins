@@ -13,8 +13,8 @@ import build
 
 
 ENTRY = build.ROOT / "vendor/trueos/src/entry.rs"
-VSHELL = build.ROOT / "vendor/trueos-v/src/vshell.rs"
-ABI = build.ROOT / "vendor/trueos-v/src/bp_abi.rs"
+VSHELL = build.ROOT.parent / "TRUEOS-V/src/vshell.rs"
+ABI = build.ROOT.parent / "TRUEOS-V/src/bp_abi.rs"
 SYMBOLS = {"trueos_cabi_blueprint_return_to_cli", "trueos_cabi_blueprint_shutdown"}
 
 
