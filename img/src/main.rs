@@ -97,12 +97,14 @@ fn main() {
             prepare_pause(prepare, &mut frames);
             continue;
         }
-        service_frames(&mut frames);
+        let active = service_frames(&mut frames);
         if service_command_channel(&mut command, &mut frames) {
             break;
         }
         vsys::poll_once();
-        vsys::sleep_ms(16);
+        if !active {
+            vsys::sleep_ms(16);
+        }
     }
     let _ = trueos::vshell::shutdown_current_blueprint("img viewer exited");
 }
@@ -658,14 +660,27 @@ fn present(
     if view.letterbox {
         paint_letterboxed(scratch.as_mut_slice(), view, image);
     } else if view.scale != 1.0 {
-        for y in 0..view.viewport_height as usize {
-            for x in 0..view.viewport_width as usize {
-                if let Some((source_x, source_y)) = view.source_at(x, y) {
-                    let source = (source_y * image.width as usize + source_x) * 4;
-                    let destination = (y * view.viewport_width as usize + x) * 4;
-                    scratch[destination..destination + 4]
-                        .copy_from_slice(&image.rgba[source..source + 4]);
+        let inv_scale = 1.0 / view.scale;
+        let vw = view.viewport_width as usize;
+        let vh = view.viewport_height as usize;
+        let iw = image.width as usize;
+        let ih = image.height as usize;
+        for y in 0..vh {
+            let source_y_f = (y as f32 - view.offset_y) * inv_scale;
+            if source_y_f < 0.0 || source_y_f >= ih as f32 {
+                continue;
+            }
+            let src_row = (source_y_f as usize) * iw * 4;
+            let dst_row = y * vw * 4;
+            for x in 0..vw {
+                let source_x_f = (x as f32 - view.offset_x) * inv_scale;
+                if source_x_f < 0.0 || source_x_f >= iw as f32 {
+                    continue;
                 }
+                let source = src_row + (source_x_f as usize) * 4;
+                let destination = dst_row + x * 4;
+                scratch[destination..destination + 4]
+                    .copy_from_slice(&image.rgba[source..source + 4]);
             }
         }
     } else {
@@ -791,7 +806,8 @@ fn print_state(state: trueos::print2d::JobState) -> &'static str {
     }
 }
 
-fn service_frames(frames: &mut Vec<OpenFrame>) {
+fn service_frames(frames: &mut Vec<OpenFrame>) -> bool {
+    let mut any_activity = false;
     let mut index = 0;
     while index < frames.len() {
         let mut close = false;
@@ -933,6 +949,7 @@ fn service_frames(frames: &mut Vec<OpenFrame>) {
             {
                 logl::log(level::WARN, format_args!("img: repaint error={error:?}"));
             }
+            any_activity |= repaint;
         }
         if close {
             let closed = frames.swap_remove(index);
@@ -948,6 +965,7 @@ fn service_frames(frames: &mut Vec<OpenFrame>) {
             index += 1;
         }
     }
+    any_activity
 }
 
 fn load_image(source: &str) -> Result<Image, String> {
