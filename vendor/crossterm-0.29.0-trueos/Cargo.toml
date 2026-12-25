@@ -46,6 +46,7 @@ repository = "https://github.com/crossterm-rs/crossterm"
 all-features = true
 
 [features]
+base-layout-key = ["events"]
 # Selects the core/alloc TRUEOS vocabulary. This wins over other additive
 # features; std clients retain their existing I/O signatures without it.
 native-core = []
