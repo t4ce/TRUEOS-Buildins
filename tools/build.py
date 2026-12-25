@@ -217,7 +217,6 @@ def tool_environment(output: Path, kernel: Path, needs_std: bool):
     env["CARGO_PROFILE_DEV_CODEGEN_UNITS"] = "256"
     env["CARGO_PROFILE_DEV_SPLIT_DEBUGINFO"] = "off"
     env["CARGO_PROFILE_DEV_STRIP"] = "none"
-    env["CARGO_PROFILE_RELEASE_LTO"] = "false"
     env["CARGO_PROFILE_DEV_PANIC"] = "abort"
     env["CARGO_PROFILE_RELEASE_PANIC"] = "abort"
     env["CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO"] = "off"

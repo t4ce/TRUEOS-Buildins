@@ -9,4 +9,5 @@ panic = "abort"
 split-debuginfo = "off"
 # Blueprint loading needs the ELF symbol table and its relocation references.
 strip = "none"
-incremental = true
+# Fat LTO with one codegen unit rebuilds everything; skip incremental state.
+incremental = false

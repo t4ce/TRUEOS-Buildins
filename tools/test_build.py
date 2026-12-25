@@ -69,6 +69,13 @@ class BuildInputs(unittest.TestCase):
         self.assertEqual(native, {key: value for key, value in legacy.items()
                                   if key not in {"target-family", "env"}})
 
+    def test_object_targets_use_the_kernel_x86_64_v3_baseline(self):
+        for name in ("trueos-object.json", "trueos-object-native.json"):
+            target = json.loads((build.ROOT / "tools" / name).read_text())
+            self.assertEqual(target["cpu"], "x86-64-v3")
+            self.assertEqual(target["features"], "+sha,+pclmulqdq")
+            self.assertEqual(target["max-atomic-width"], 128)
+
     def test_only_audited_core_alloc_apps_select_the_native_target(self):
         names = json.loads((build.ROOT / "buildins.json").read_text())["buildins"]
         admitted = {"apps", "backup", "commander", "edit", "hull", "img", "os", "paper", "share", "ssh", "termdir", "trauma"}
@@ -304,9 +311,9 @@ class ToolEnvironment(unittest.TestCase):
             self.assertEqual(env["CARGO_PROFILE_DEV_CODEGEN_UNITS"], "256")
             self.assertEqual(env["CARGO_PROFILE_DEV_SPLIT_DEBUGINFO"], "off")
             self.assertEqual(env["CARGO_PROFILE_DEV_STRIP"], "none")
-            # This environment also builds the host AppDB seed helper. The
-            # builtin-only release override must not enable LTO for that tool.
-            self.assertEqual(env["CARGO_PROFILE_RELEASE_LTO"], "false")
+            # Builtin release builds get LTO from the shared config passed with
+            # --config; the host AppDB helper keeps Cargo's default release LTO.
+            self.assertNotIn("CARGO_PROFILE_RELEASE_LTO", env)
             self.assertNotIn("RUSTFLAGS", env)
             self.assertNotIn("CARGO_BUILD_TARGET", env)
             self.assertNotIn("CARGO_TARGET_TRUEOS_APP_RUSTFLAGS", env)
@@ -326,7 +333,8 @@ class ReleaseProfile(unittest.TestCase):
         self.assertEqual(profile["codegen-units"], 1)
         self.assertEqual(profile["lto"], "fat")
         self.assertEqual(profile["panic"], "abort")
-        self.assertTrue(profile["incremental"])
+        self.assertFalse(profile["incremental"],
+                         "fat LTO with one codegen unit makes incremental compilation ineffective")
         # Keep debug information in Cargo's cached object. The packaging step
         # removes it, while retaining the symbols needed by the TRUEOS loader.
         self.assertEqual(profile["debug"], "full")

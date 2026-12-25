@@ -13,6 +13,11 @@ unneeded local symbols. It disables linker relaxation and clears merge hints
 on a temporary copy to prevent another string/constant pooling pass. Cargo's
 original cached object keeps its debug information.
 
+Both app target specifications use the kernel's x86-64-v3 baseline plus SHA
+and PCLMULQDQ, with 128-bit atomics backed by CMPXCHG16B. The kernel thread
+switch saves and restores all YMM registers, so app AVX2 state survives a
+suspension. The baseline does not enable AVX-VNNI or AVX-512.
+
 Local crate selection is materialized by `build.py` as generated Cargo patch
 configuration. Builtin manifests declare ordinary package versions and feature
 sets; `patches()` builds the catalog from the builtin vendor tree, audited
