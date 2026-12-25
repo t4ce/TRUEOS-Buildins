@@ -13,20 +13,15 @@ path = "src/main.rs"
 [workspace]
 
 [dependencies]
-crossterm = { path = "../vendor/crossterm-0.29.0-trueos", default-features = false, features = ["events"] }
+crossterm = { version = "0.29.0", default-features = false, features = ["events"] }
 sha2 = { version = "=0.10.9", default-features = false }
-trueos = { path = "../vendor/trueos" }
-trueos-path = { path = "../../TRUEOS/crates/trueos-path" }
-trueos-runtime = { path = "../../TRUEOS/crates/trueos-runtime" }
+trueos = { version = "0.1.0" }
+trueos-path = { version = "0.1.0" }
+trueos-runtime = { version = "0.1.0" }
 libm = { version = "0.2", default-features = false }
 
 [target.'cfg(target_os = "trueos")'.dependencies]
-crossterm = { path = "../vendor/crossterm-0.29.0-trueos", default-features = false, features = ["events", "native-core"] }
-
-[patch.crates-io]
-mio = { path = "../../TRUEOS/vendor/mio-1.2.0" }
-rustix = { path = "../vendor/rustix-1.1.4-trueos" }
-signal-hook-mio = { path = "../vendor/signal-hook-mio-0.2.5-trueos" }
+crossterm = { version = "0.29.0", default-features = false, features = ["events", "native-core"] }
 
 [profile.dev]
 codegen-units = 1         

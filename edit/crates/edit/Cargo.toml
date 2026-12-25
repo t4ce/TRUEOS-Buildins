@@ -30,11 +30,11 @@ stdext.workspace = true
 serde_json = { version = "1.0.142", default-features = false, features = ["alloc"] }
 
 [target.'cfg(not(target_os = "trueos"))'.dependencies]
-trueos-ide = { path = "../../../../TRUEOS-Blueprints/crates/trueos-ide", optional = true, features = ["api-reference"] }
+trueos-ide = { version = "0.1.0", optional = true, features = ["api-reference"] }
 
 [target.'cfg(target_os = "trueos")'.dependencies]
-trueos = { path = "../../../../TRUEOS-Blueprints/api" }
-trueos-ide = { path = "../../../../TRUEOS-Blueprints/crates/trueos-ide", default-features = false, optional = true, features = ["api-reference"] }
+trueos = { version = "0.1.0" }
+trueos-ide = { version = "0.1.0", default-features = false, optional = true, features = ["api-reference"] }
 
 [target.'cfg(all(unix, not(target_os = "trueos")))'.dependencies]
 libc = "=0.2.186"

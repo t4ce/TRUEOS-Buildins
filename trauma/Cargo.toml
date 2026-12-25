@@ -13,7 +13,7 @@ keywords = ["http", "download", "async", "tokio"]
 [dependencies]
 futures-util = { version = "=0.3.32", default-features = false, features = ["alloc", "async-await"] }
 sha2 = { version = "=0.10.9", default-features = false }
-tokio = { path = "../vendor/tokio-1.54.1", version = "=1.54.1", default-features = false, features = ["rt", "time"] }
+tokio = { version = "=1.54.1", default-features = false, features = ["rt", "time"] }
 bon = { version = "=3.9.3", default-features = false, features = ["alloc"] }
 http = { version = "=1.4.0", default-features = false }
 url = { version = "=2.5.8", default-features = false }
@@ -22,11 +22,10 @@ url = { version = "=2.5.8", default-features = false }
 indicatif = { version = "=0.18.0", optional = true }
 reqwest-middleware = "=0.5.2"
 reqwest-retry = { version = "=0.9.1", default-features = false }
-tracing = { path = "../vendor/tracing-0.1.44", version = "=0.1.44", default-features = false, features = ["std"] }
-tokio = { path = "../vendor/tokio-1.54.1", version = "=1.54.1", default-features = false, features = ["fs", "io-util", "net"] }
+tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
+tokio = { version = "=1.54.1", default-features = false, features = ["fs", "io-util", "net"] }
 
 [target.'cfg(not(target_os = "trueos"))'.dependencies.reqwest]
-path = "../vendor/reqwest-0.13.3"
 version = "=0.13.3"
 default-features = false
 features = [
@@ -36,7 +35,7 @@ features = [
 
 [dev-dependencies]
 # Only examples use the Tokio entrypoint macro.
-tokio = { path = "../vendor/tokio-1.54.1", version = "=1.54.1", features = ["macros"] }
+tokio = { version = "=1.54.1", features = ["macros"] }
 
 [features]
 default = ["rustls"]
@@ -56,9 +55,9 @@ test = false
 bench = false
 
 [target.'cfg(target_os = "trueos")'.dependencies]
-trueos = { path = "../vendor/trueos", features = ["native-runtime"] }
-trueos-path = { path = "../../TRUEOS/crates/trueos-path" }
-trueos-runtime = { path = "../../TRUEOS/crates/trueos-runtime" }
+trueos = { version = "0.1.0", features = ["native-runtime"] }
+trueos-path = { version = "0.1.0" }
+trueos-runtime = { version = "0.1.0" }
 base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 percent-encoding = { version = "2.3", default-features = false, features = ["alloc"] }
 

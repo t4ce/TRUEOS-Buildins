@@ -13,6 +13,14 @@ unneeded local symbols. It disables linker relaxation and clears merge hints
 on a temporary copy to prevent another string/constant pooling pass. Cargo's
 original cached object keeps its debug information.
 
+Local crate selection is materialized by `build.py` as generated Cargo patch
+configuration. Builtin manifests declare ordinary package versions and feature
+sets; `patches()` builds the catalog from the builtin vendor tree, audited
+kernel sources, and explicitly mapped shared workspace crates. A build rejects
+manifest-local `[patch]` tables or source overrides for a catalog package, so
+the same Tokio, runtime, terminal, HTTP, and SDK source selections apply to
+every builtin without being repeated in application files.
+
 Before emitting a compact package, `elf_layout.py` compares all original
 allocated bytes, flags/alignment, imports, global symbol destinations,
 relocations (including GOT references), and `_start`. Failure stops packaging.

@@ -35,6 +35,25 @@ IGNORED = {".git", "target", "tgt", "__pycache__", "Cargo.lock"}
 KERNEL_PLATFORM_SOURCES = {"hyper": "hyper-1.10.0", "mio": "mio-1.2.0", "httpdate": "httpdate-1.0.3",
                            "getrandom": "getrandom-0.4.3", "rand_core": "rand_core-0.6.4"}
 KERNEL_OVERLAYS = {"crc32fast", "futures-util", "http", "http-body", "httpdate", "hyper", "mio", "getrandom", "rand_core", "ring", "want"}
+# Sources which do not have the normal vendor/<package>-<version>/Cargo.toml
+# layout. The ordinary vendor scan below covers every other local crate;
+# these entries complete the catalog for package metadata, workspaces, and the
+# shared kernel/Blueprint crates which built-ins consume directly.
+LOCAL_DEPENDENCY_SOURCES = {
+    "infer": ("kernel", "vendor/infer/Cargo.toml"),
+    "sunset": ("kernel", "vendor/sunset/Cargo.toml"),
+    "trueos-io": ("kernel", "crates/trueos-io/Cargo.toml"),
+    "trueos-path": ("kernel", "crates/trueos-path/Cargo.toml"),
+    "trueos-runtime": ("kernel", "crates/trueos-runtime/Cargo.toml"),
+    "trueos-appbundle": ("blueprints", "crates/trueos-appbundle/Cargo.toml"),
+    "trueos-ide": ("blueprints", "crates/trueos-ide/Cargo.toml"),
+    "trueos-redb": ("blueprints", "crates/trueos-redb/Cargo.toml"),
+    "winit": ("buildins", "vendor/winit/winit/Cargo.toml"),
+}
+# These crates run build scripts which generate files inside their package
+# directory. Compile output-owned copies so a complete AppDB build never writes
+# into another repository or changes its own input fingerprint.
+STAGED_DEPENDENCY_SOURCES = frozenset({"trueos-ide", "trueos-redb"})
 # Bump when the stripping or container recipe changes, independently of Rust inputs.
 PACKAGE_REVISION = 3
 # These apps have an audited core/alloc target dependency closure. Keep this
@@ -209,7 +228,27 @@ def tool_environment(output: Path, kernel: Path, needs_std: bool):
     return installed / "bin/cargo", binaries, env
 
 
+def package_identity(manifest: Path):
+    doc = tomllib.loads(manifest.read_text())
+    package = doc.get("package", {})
+    name = package.get("name")
+    version = package.get("version")
+    if isinstance(version, dict) and version.get("workspace") is True:
+        for parent in manifest.parent.parents:
+            workspace = parent / "Cargo.toml"
+            if not workspace.is_file():
+                continue
+            workspace_doc = tomllib.loads(workspace.read_text())
+            version = workspace_doc.get("workspace", {}).get("package", {}).get("version")
+            if version is not None:
+                break
+    if isinstance(name, str) and isinstance(version, str):
+        return name, version
+    return None
+
+
 def patches(kernel: Path):
+    """Return the complete Cargo patch catalog materialized by this driver."""
     result = {}
     for package, directory in KERNEL_PLATFORM_SOURCES.items():
         manifest = kernel / "vendor" / directory / "Cargo.toml"
@@ -219,15 +258,73 @@ def patches(kernel: Path):
     # Distinct versions use Cargo patch aliases (not replacements across versions).
     for vendor in (kernel / "vendor", ROOT / "vendor"):
         for manifest in sorted(vendor.glob("*/Cargo.toml")):
-            package = tomllib.loads(manifest.read_text()).get("package", {})
-            if isinstance(package.get("name"), str) and isinstance(package.get("version"), str):
-                if vendor == kernel / "vendor" and package["name"] not in KERNEL_OVERLAYS:
+            identity = package_identity(manifest)
+            if identity is not None:
+                package, version = identity
+                if vendor == kernel / "vendor" and package not in KERNEL_OVERLAYS:
                     continue
-                key = (package["name"], package["version"])
-                if vendor == ROOT / "vendor" and package["name"] in KERNEL_PLATFORM_SOURCES:
+                key = (package, version)
+                if vendor == ROOT / "vendor" and package in KERNEL_PLATFORM_SOURCES:
                     continue
                 result[key] = manifest.parent
+    repositories = {
+        "buildins": ROOT,
+        "kernel": kernel,
+        "blueprints": kernel.parent / "TRUEOS-Blueprints",
+    }
+    for package, (repository, relative) in LOCAL_DEPENDENCY_SOURCES.items():
+        manifest = repositories[repository] / relative
+        if not manifest.is_file():
+            continue
+        identity = package_identity(manifest)
+        if identity is None or identity[0] != package:
+            raise ValueError(f"invalid local source for {package}: {manifest}")
+        result[identity] = manifest.parent
+    for (package, version), path in sorted(result.items()):
+        if not (path / "Cargo.toml").is_file():
+            raise ValueError(f"missing local source for {package} {version}: {path}")
     return result
+
+
+def materialize_sources(output: Path, overlays):
+    """Move build-script mutations into output while preserving sibling paths."""
+    staged = dict(overlays)
+    source_root = output / "source-overlays/blueprints/crates"
+    for (package, version), source in overlays.items():
+        if package not in STAGED_DEPENDENCY_SOURCES:
+            continue
+        destination = source_root / package
+        sync_tree(source, destination)
+        staged[package, version] = destination
+    return staged
+
+
+def validate_dependency_alignment(name: str, manifest: Path, doc: dict, packages: set[str]):
+    """Keep source selection in the driver instead of individual app manifests."""
+    if "patch" in doc or any(doc.get("patch", {})):
+        raise ValueError(f"{name}: Cargo source patches belong in the buildins dependency catalog")
+    app_root = (ROOT / name).resolve()
+    dependency_tables = [doc.get("dependencies", {}), doc.get("dev-dependencies", {}),
+                         doc.get("build-dependencies", {})]
+    dependency_tables.extend(target.get("dependencies", {}) for target in doc.get("target", {}).values())
+    for dependencies in dependency_tables:
+        for dependency, spec in dependencies.items():
+            if not isinstance(spec, dict):
+                continue
+            package = spec.get("package", dependency)
+            if package in packages:
+                if "version" not in spec:
+                    raise ValueError(f"{name}: {package} must declare its ordinary version requirement")
+                forbidden = {"path", "git", "registry", "workspace"}.intersection(spec)
+                if forbidden:
+                    raise ValueError(f"{name}: {package} source override {sorted(forbidden)} "
+                                     "belongs in the buildins dependency catalog")
+            relative = spec.get("path")
+            if isinstance(relative, str):
+                destination = (manifest.parent / relative).resolve()
+                if not destination.is_relative_to(app_root):
+                    raise ValueError(f"{name}: external path dependency {dependency}={destination} "
+                                     "belongs in the buildins dependency catalog")
 
 
 def dependency_path(relative: str, original: Path, staged: Path, app_root: Path):
@@ -451,11 +548,10 @@ def source_digest(kernel: Path):
         for path in sorted(root.rglob("*") if root.is_dir() else [root]):
             if path.is_file() and not any(part in IGNORED for part in path.relative_to(root.parent).parts):
                 digest.update(str(path).encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
-    for path in sorted(patches(kernel).values()):
-        if path.is_relative_to(kernel):
-            for source in sorted(path.rglob("*")):
-                if source.is_file() and not any(part in IGNORED for part in source.relative_to(path).parts):
-                    digest.update(str(source).encode() + b"\0" + hashlib.sha256(source.read_bytes()).digest())
+    for path in sorted(set(patches(kernel).values())):
+        for source in sorted(path.rglob("*")):
+            if source.is_file() and not any(part in IGNORED for part in source.relative_to(path).parts):
+                digest.update(str(source).encode() + b"\0" + hashlib.sha256(source.read_bytes()).digest())
     return digest.hexdigest()
 
 
@@ -613,6 +709,7 @@ def prune_obsolete_packages(output: Path, names):
 
 def build_app(name: str, output: Path, profile: str, cargo: Path, binaries: Path, env: dict, overlays):
     manifest, source, needs_std, features, doc = settings(name)
+    validate_dependency_alignment(name, manifest, doc, {package for package, _ in overlays})
     target = object_target(name, needs_std)
     staged = stage_app(name, output, manifest, source)
     args = [cargo, "build", "--message-format=json-render-diagnostics",
@@ -741,7 +838,7 @@ def main():
     before = source_digest(kernel)
     (output / ".building").touch()
     cargo, binaries, env = tool_environment(output, kernel, needs_std)
-    overlays = patches(kernel)
+    overlays = materialize_sources(output, patches(kernel))
     for name in selected:
         build_app(name, output, args.profile, cargo, binaries, env, overlays)
     verify_abi(kernel, output, selected)

@@ -665,6 +665,79 @@ class DatabaseBundles(unittest.TestCase):
 
 
 class SharedKernelSources(unittest.TestCase):
+    def test_dependency_catalog_materializes_every_local_builtin_source(self):
+        kernel = build.ROOT.parent / "TRUEOS"
+        overlays = build.patches(kernel)
+        packages = {package for package, _ in overlays}
+
+        # The ordinary vendor tree is discovered automatically. The catalog
+        # must also retain sources whose layouts or repositories need an
+        # explicit identity, including nested workspaces and shared crates.
+        for manifest in sorted((build.ROOT / "vendor").glob("*/Cargo.toml")):
+            identity = build.package_identity(manifest)
+            if identity is None:
+                continue
+            package, version = identity
+            if package in build.KERNEL_PLATFORM_SOURCES:
+                self.assertEqual(overlays[package, version], kernel / "vendor" / manifest.parent.name)
+            else:
+                self.assertEqual(overlays[package, version], manifest.parent)
+        for package, version in (("infer", "0.22.0-trueos.1"), ("sunset", "0.5.0"),
+                                 ("trueos-runtime", "0.1.0"), ("trueos-path", "0.1.0"),
+                                 ("trueos-appbundle", "0.1.0"), ("trueos-ide", "0.1.0"),
+                                 ("trueos-redb", "0.1.0"),
+                                 ("winit", "0.31.0-beta.3")):
+            self.assertIn((package, version), overlays)
+        for name in json.loads((build.ROOT / "buildins.json").read_text())["buildins"]:
+            manifest, _, _, _, doc = build.settings(name)
+            build.validate_dependency_alignment(name, manifest, doc, packages)
+
+    def test_mutable_dependency_sources_are_staged_with_their_sibling_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            crates = root / "stable/crates"
+            for package in ("trueos-ide", "trueos-redb"):
+                (crates / package / "src").mkdir(parents=True)
+                (crates / package / "Cargo.toml").write_text(
+                    f'[package]\nname="{package}"\nversion="0.1.0"\n'
+                    + ('[dependencies]\ntrueos-redb={path="../trueos-redb"}\n'
+                       if package == "trueos-ide" else ""))
+                (crates / package / "src/lib.rs").write_text("stable")
+            original = {
+                ("trueos-ide", "0.1.0"): crates / "trueos-ide",
+                ("trueos-redb", "0.1.0"): crates / "trueos-redb",
+            }
+            output = root / "output"
+            staged = build.materialize_sources(output, original)
+            for key, source in original.items():
+                destination = staged[key]
+                self.assertTrue(destination.is_relative_to(output / "source-overlays/blueprints/crates"))
+                self.assertEqual((destination / "src/lib.rs").read_text(), "stable")
+                self.assertTrue((destination.parent / source.name / "Cargo.toml").is_file())
+            self.assertTrue((staged["trueos-ide", "0.1.0"].parent / "trueos-redb/Cargo.toml").is_file())
+
+    def test_dependency_alignment_rejects_manifest_local_source_overrides(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            app = root / "example"
+            (app / "src").mkdir(parents=True)
+            manifest = app / "Cargo.toml"
+            original_root, build.ROOT = build.ROOT, root
+            self.addCleanup(setattr, build, "ROOT", original_root)
+            build.validate_dependency_alignment(
+                "example", manifest,
+                {"dependencies": {"tokio": {"version": "=1.54.1"}}}, {"tokio"})
+            with self.assertRaisesRegex(ValueError, "source override.*path"):
+                build.validate_dependency_alignment(
+                    "example", manifest,
+                    {"dependencies": {"tokio": {"version": "=1.54.1", "path": "../tokio"}}},
+                    {"tokio"})
+            with self.assertRaisesRegex(ValueError, "source patches belong"):
+                build.validate_dependency_alignment(
+                    "example", manifest,
+                    {"dependencies": {}, "patch": {"crates-io": {"tokio": {"path": "../tokio"}}}},
+                    {"tokio"})
+
     def test_direct_kernel_vendor_dependency_is_fingerprinted(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -12,10 +12,10 @@ path = "src/main.rs"
 [workspace]
 [dependencies]
 serde_json = { version = "1", default-features = false, features = ["alloc"] }
-trueos = { path = "../vendor/trueos", features = ["native-runtime"] }
-crossterm = { path = "../vendor/crossterm-0.29.0-trueos", default-features = false, features = ["events", "native-core"] }
+trueos = { version = "0.1.0", features = ["native-runtime"] }
+crossterm = { version = "0.29.0", default-features = false, features = ["events", "native-core"] }
 sha2 = { version = "=0.10.9", default-features = false }
-trueos-appbundle = { path = "../../TRUEOS-Blueprints/crates/trueos-appbundle" }
+trueos-appbundle = { version = "0.1.0" }
 
 # Archive verification remains local to Apps; transport and TLS belong to the kernel.
 [profile.dev.package.sha2]

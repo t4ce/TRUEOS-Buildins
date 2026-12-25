@@ -14,4 +14,4 @@ test = false
 bench = false
 
 [dependencies]
-trueos = { path = "../vendor/trueos", features = ["ui4-scene"] }
+trueos = { version = "0.1.0", features = ["ui4-scene"] }
