@@ -45,7 +45,7 @@ async fn run() -> Result<Option<String>, String> {
     view.draw(&apps, &query, selected, "Loading catalog…").map_err(|e|e.to_string())?;
     loop {
         match fetch::bytes(CATALOG, fetch::CATALOG_LIMIT).await {
-            Ok(html) => { apps = catalog::parse(core::str::from_utf8(&html).map_err(|e| e.to_string())?); break; }
+            Ok(html) => { apps = catalog::parse(core::str::from_utf8(&html).map_err(|e| e.to_string())?); view.set_catalog_loaded(true); break; }
             Err(error) => {
                 view.draw(&apps, &query, selected, &format!("{error} · R retry / Esc quit")).map_err(|e|e.to_string())?;
                 loop {
@@ -126,6 +126,7 @@ async fn run() -> Result<Option<String>, String> {
                         match core::str::from_utf8(&html) {
                             Ok(text) => {
                                 apps = catalog::parse(text);
+                                view.set_catalog_loaded(true);
                                 let new_ids = visible(&apps, &query);
                                 selected = selected.min(new_ids.len().saturating_sub(1));
                                 view.invalidate();

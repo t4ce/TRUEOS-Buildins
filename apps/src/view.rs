@@ -9,6 +9,12 @@ use crossterm::{
 };
 use super::{catalog::OnlineApp, mouse, CONTROL_BACKGROUND};
 
+const EMPTY_CATALOG_MESSAGE: [&str; 3] = [
+    "There are literally 0 apps upstream.",
+    "That's what a successful network request returned.",
+    "Something literally wiped the apps upstream, so everything here is fine.",
+];
+
 pub(crate) fn visible(apps: &[OnlineApp], query: &str) -> Vec<usize> {
     let query = query.to_ascii_lowercase();
     apps.iter().enumerate().filter_map(|(id, app)| {
@@ -23,12 +29,14 @@ struct Painted {
     selected: usize,
     message: String,
     hash: String,
+    catalog_loaded: bool,
 }
 
 #[derive(Default)]
 pub(crate) struct View {
     painted: Option<Painted>,
     fetched: BTreeSet<String>,
+    catalog_loaded: bool,
 }
 
 impl View {
@@ -41,6 +49,13 @@ impl View {
 
     pub(crate) fn invalidate(&mut self) {
         self.painted = None;
+    }
+
+    pub(crate) fn set_catalog_loaded(&mut self, loaded: bool) {
+        if self.catalog_loaded != loaded {
+            self.catalog_loaded = loaded;
+            self.painted = None;
+        }
     }
 
     pub(crate) fn draw(&mut self, apps: &[OnlineApp], query: &str, selected: usize, message: &str) -> io::Result<()> {
@@ -58,6 +73,7 @@ impl View {
         let full = self.painted.as_ref().is_none_or(|old| {
             old.size != size || old.count != apps.len() || old.query != query
                 || old.selected / rows != selected / rows
+                || old.catalog_loaded != self.catalog_loaded
         });
         let selection_changed = self.painted.as_ref().is_some_and(|old| old.selected != selected);
         let message_changed = self.painted.as_ref().is_none_or(|old| old.message != message);
@@ -76,13 +92,17 @@ impl View {
                 MoveTo(0,0), SetForegroundColor(Color::Cyan), Print("TRUEOS APPS".chars().take(width as usize).collect::<String>()), SetForegroundColor(Color::Reset),
                 MoveTo(0,1), Print(format!("{} apps · {} matches", apps.len(), ids.len())), ResetColor,
                 MoveTo(0,3), Print(format!("Search: {query}").chars().take(width as usize).collect::<String>()))?;
-            for (offset, id) in ids.iter().skip(start).take(rows).enumerate() {
-                let (x, y, cell_width) = mouse::cell(width, offset);
-                queue!(bytes, MoveTo(x,y), ResetColor, Print(" ".repeat(cell_width.min(2))))?;
-                if self.fetched.contains(&apps[*id].archive_name) {
-                    queue!(bytes, SetForegroundColor(Color::Grey), SetAttribute(Attribute::Bold))?;
+            if self.catalog_loaded && apps.is_empty() {
+                self.empty_catalog(&mut bytes, width, height)?;
+            } else {
+                for (offset, id) in ids.iter().skip(start).take(rows).enumerate() {
+                    let (x, y, cell_width) = mouse::cell(width, offset);
+                    queue!(bytes, MoveTo(x,y), ResetColor, Print(" ".repeat(cell_width.min(2))))?;
+                    if self.fetched.contains(&apps[*id].archive_name) {
+                        queue!(bytes, SetForegroundColor(Color::Grey), SetAttribute(Attribute::Bold))?;
+                    }
+                    queue!(bytes, Print(apps[*id].name.chars().take(cell_width.saturating_sub(2)).collect::<String>()), ResetColor)?;
                 }
-                queue!(bytes, Print(apps[*id].name.chars().take(cell_width.saturating_sub(2)).collect::<String>()), ResetColor)?;
             }
             queue!(bytes, MoveTo(0,height.saturating_sub(2)), SetForegroundColor(Color::Grey), SetAttribute(Attribute::Bold),
                 Print("fetched".chars().take(width as usize).collect::<String>()), ResetColor, SetForegroundColor(Color::DarkGrey),
@@ -111,7 +131,25 @@ impl View {
         out.flush()?;
         self.painted = Some(Painted {
             size, count: apps.len(), query: query.to_string(), selected, message: message.to_string(), hash,
+            catalog_loaded: self.catalog_loaded,
         });
+        Ok(())
+    }
+
+    fn empty_catalog(&self, out: &mut impl Write, width: u16, height: u16) -> io::Result<()> {
+        let rows = mouse::list_rows(height);
+        if width == 0 || rows == 0 { return Ok(()); }
+        let mut lines = Vec::new();
+        for paragraph in EMPTY_CATALOG_MESSAGE {
+            wrapped_words(paragraph, width as usize, &mut lines);
+        }
+        let shown = lines.len().min(rows);
+        let top = 5 + ((rows - shown) / 2) as u16;
+        for (offset, line) in lines.iter().take(shown).enumerate() {
+            let line_width = line.chars().count();
+            let x = width.saturating_sub(line_width as u16) / 2;
+            queue!(out, MoveTo(x, top + offset as u16), Print(line))?;
+        }
         Ok(())
     }
 
@@ -124,6 +162,28 @@ impl View {
         if enabled { queue!(out, SetBackgroundColor(Color::DarkCyan))?; }
         queue!(out, Print(" ".repeat(marker_width)), ResetColor)
     }
+}
+
+fn wrapped_words(text: &str, width: usize, lines: &mut Vec<String>) {
+    let width = width.max(1);
+    let mut line = String::new();
+    for word in text.split_ascii_whitespace() {
+        let separator = usize::from(!line.is_empty());
+        if line.len() + separator + word.len() <= width {
+            if separator != 0 { line.push(' '); }
+            line.push_str(word);
+            continue;
+        }
+        if !line.is_empty() { lines.push(core::mem::take(&mut line)); }
+        let mut rest = word;
+        while rest.len() > width {
+            let (part, tail) = rest.split_at(width);
+            lines.push(String::from(part));
+            rest = tail;
+        }
+        line.push_str(rest);
+    }
+    if !line.is_empty() { lines.push(line); }
 }
 
 fn middle_ellipsis(text: &str, width: usize) -> String {

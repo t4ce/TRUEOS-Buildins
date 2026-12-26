@@ -104,6 +104,48 @@ fn page_search_and_resize_repaint_the_correct_list_with_one_marker() {
 }
 
 #[test]
+fn successful_empty_catalog_centers_the_upstream_message_in_the_list_area() {
+    let expected = "There are literally 0 apps upstream. That's what a successful network request returned. Something literally wiped the apps upstream, so everything here is fine.";
+    for width in [20usize, 40, 80] {
+        let mut view = view::View::default();
+        let mut terminal = Terminal::new(width, 24);
+        let mut bytes = Vec::new();
+
+        // Loading and failed requests also have no apps, but must not claim that
+        // a successful response found an empty upstream catalog.
+        view.draw_to(&mut bytes, (width as u16, 24), &[], "", 0, "Loading catalog…").unwrap();
+        terminal.feed(&bytes);
+        let before = terminal.cells().to_vec();
+        let loading_rows = (5..22).filter(|row| {
+            before[*row * width..(*row + 1) * width].iter().any(|cell| cell.glyph != ' ')
+        }).count();
+        assert_eq!(loading_rows, 0);
+
+        view.set_catalog_loaded(true);
+        bytes.clear();
+        view.draw_to(&mut bytes, (width as u16, 24), &[], "", 0, "Ready").unwrap();
+        terminal.feed(&bytes);
+
+        let rows: Vec<_> = (5..22).filter_map(|row| {
+            let text = terminal.cells()[row * width..(row + 1) * width]
+                .iter().map(|cell| cell.glyph).collect::<String>();
+            let text = text.trim_end();
+            (!text.is_empty()).then(|| (row, text.to_string()))
+        }).collect();
+        assert_eq!(rows.iter().map(|(_, text)| text.trim()).collect::<Vec<_>>().join(" "), expected);
+        for (_, text) in &rows {
+            let line_width = text.trim().chars().count();
+            let left = text.chars().take_while(|ch| *ch == ' ').count();
+            assert_eq!(left, (width - line_width) / 2, "line is not centered: {text:?}");
+        }
+        let first = rows.first().unwrap().0;
+        let last = rows.last().unwrap().0;
+        assert_eq!(first, 5 + (17 - rows.len()) / 2);
+        assert_eq!(last - first + 1, rows.len());
+    }
+}
+
+#[test]
 fn search_matches_names_without_interpreting_numeric_ids() {
     let apps = apps(25);
     assert_eq!(view::visible(&apps,"1"),vec![1,10,11,12,13,14,15,16,17,18,19,21]);
