@@ -91,6 +91,37 @@ mod favicon;
 #[path = "../../../src/javascript_dom.rs"]
 mod javascript_dom;
 pub mod vshell {
+    #[derive(Debug)]
+    pub enum TerminalLeaseError {
+        Unsupported,
+        NotActive,
+        Stale,
+        Detached,
+        Busy,
+        Transport(i32),
+    }
+    pub struct TerminalLease;
+    impl TerminalLease {
+        pub fn acknowledge_ready(&self) -> Result<(), TerminalLeaseError> {
+            Ok(())
+        }
+        pub fn release_to_shell(self) -> Result<TerminalParkingTicket, TerminalLeaseError> {
+            Ok(TerminalParkingTicket)
+        }
+    }
+    pub struct TerminalParkingTicket;
+    pub enum TerminalReentry {
+        Pending,
+        Ready(TerminalLease),
+    }
+    impl TerminalParkingTicket {
+        pub fn poll_reentry(&self) -> Result<TerminalReentry, TerminalLeaseError> {
+            Ok(TerminalReentry::Pending)
+        }
+    }
+    pub fn terminal_initial_lease() -> Result<TerminalLease, TerminalLeaseError> {
+        Err(TerminalLeaseError::Unsupported)
+    }
     pub fn linef(_: std::fmt::Arguments<'_>) {}
 }
 #[path = "../../../src/buttons.rs"]
@@ -103,6 +134,8 @@ mod links;
 mod selectors;
 #[path = "../../../src/shellio.rs"]
 mod shellio;
+#[path = "../../../src/console.rs"]
+mod console;
 #[path = "../../../src/viewport.rs"]
 mod viewport;
 #[cfg(test)]

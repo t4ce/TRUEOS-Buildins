@@ -4,6 +4,7 @@ use alloc::{
     collections::VecDeque,
     format,
     string::String,
+    vec,
     vec::Vec,
 };
 use core::time::Duration;
@@ -44,6 +45,254 @@ const SEEDED_BOOKMARKS: &[(&str, &str)] = &[
 const TAB_LABELS: [&str; 3] = ["1 Nav", "2 Scripts", "3 Logs"];
 
 const MAX_LOG_LINES: usize = 256;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CellStyle {
+    foreground: Option<u8>,
+    background: Option<u8>,
+    bold: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Cell {
+    glyph: char,
+    style: CellStyle,
+}
+
+impl Default for Cell {
+    fn default() -> Self {
+        Self {
+            glyph: ' ',
+            style: CellStyle::default(),
+        }
+    }
+}
+
+/// Retained terminal cells. Frame builders still describe the complete desired
+/// screen, but only differences reach the real terminal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Screen {
+    cols: usize,
+    rows: usize,
+    cells: Vec<Cell>,
+    cursor_col: usize,
+    cursor_row: usize,
+    cursor_visible: bool,
+    current_style: CellStyle,
+}
+
+impl Screen {
+    fn new(cols: usize, rows: usize) -> Self {
+        Self {
+            cols,
+            rows,
+            cells: vec![Cell::default(); cols.saturating_mul(rows)],
+            cursor_col: 0,
+            cursor_row: 0,
+            cursor_visible: true,
+            current_style: CellStyle::default(),
+        }
+    }
+
+    fn from_ansi(cols: usize, rows: usize, bytes: &[u8]) -> io::Result<Self> {
+        let mut screen = Self::new(cols, rows);
+        screen.apply_ansi(bytes)?;
+        Ok(screen)
+    }
+
+    fn apply_ansi(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let mut index = 0;
+        while index < bytes.len() {
+            if bytes[index] == 0x1b && bytes.get(index + 1) == Some(&b'[') {
+                let mut end = index + 2;
+                while end < bytes.len() && !(0x40..=0x7e).contains(&bytes[end]) {
+                    end += 1;
+                }
+                if end == bytes.len() {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "incomplete terminal escape"));
+                }
+                self.apply_csi(&bytes[index + 2..end], bytes[end]);
+                index = end + 1;
+                continue;
+            }
+            let start = index;
+            while index < bytes.len() && !(bytes[index] == 0x1b && bytes.get(index + 1) == Some(&b'[')) {
+                index += 1;
+            }
+            let text = core::str::from_utf8(&bytes[start..index])
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "terminal text is not UTF-8"))?;
+            for character in text.chars() {
+                self.put(character);
+            }
+        }
+        Ok(())
+    }
+
+    fn put(&mut self, glyph: char) {
+        if self.cols == 0 || self.rows == 0 {
+            return;
+        }
+        if self.cursor_col < self.cols && self.cursor_row < self.rows {
+            self.cells[self.cursor_row * self.cols + self.cursor_col] = Cell {
+                glyph,
+                style: self.current_style,
+            };
+        }
+        if self.cursor_col + 1 < self.cols {
+            self.cursor_col += 1;
+        }
+    }
+
+    fn apply_csi(&mut self, params: &[u8], command: u8) {
+        match command {
+            b'H' => {
+                let value = core::str::from_utf8(params).unwrap_or("");
+                let mut parts = value.split(';');
+                let row = parts.next().and_then(|part| part.parse::<usize>().ok()).unwrap_or(1);
+                let col = parts.next().and_then(|part| part.parse::<usize>().ok()).unwrap_or(1);
+                self.cursor_row = row.saturating_sub(1).min(self.rows.saturating_sub(1));
+                self.cursor_col = col.saturating_sub(1).min(self.cols.saturating_sub(1));
+            }
+            b'J' if params == b"2" => self.cells.fill(Cell::default()),
+            b'm' => self.apply_sgr(params),
+            b'l' if params == b"?25" => self.cursor_visible = false,
+            b'h' if params == b"?25" => self.cursor_visible = true,
+            _ => {}
+        }
+    }
+
+    fn apply_sgr(&mut self, params: &[u8]) {
+        let value = core::str::from_utf8(params).unwrap_or("");
+        let mut parts = value.split(';');
+        while let Some(part) = parts.next() {
+            match part.parse::<u8>().unwrap_or(0) {
+                0 => self.current_style = CellStyle::default(),
+                1 => self.current_style.bold = true,
+                22 => self.current_style.bold = false,
+                38 if parts.next() == Some("5") => {
+                    self.current_style.foreground = parts.next().and_then(|part| part.parse().ok());
+                }
+                39 => self.current_style.foreground = None,
+                48 if parts.next() == Some("5") => {
+                    self.current_style.background = parts.next().and_then(|part| part.parse().ok());
+                }
+                49 => self.current_style.background = None,
+                _ => {}
+            }
+        }
+    }
+}
+
+fn screen_color(index: Option<u8>) -> Color {
+    index.map_or(Color::Reset, Color::AnsiValue)
+}
+
+fn emit_style(out: &mut impl Write, active: &mut CellStyle, desired: CellStyle) -> io::Result<()> {
+    if *active == desired {
+        return Ok(());
+    }
+    if active.bold != desired.bold {
+        queue!(
+            out,
+            SetAttribute(if desired.bold {
+                Attribute::Bold
+            } else {
+                Attribute::NormalIntensity
+            })
+        )?;
+    }
+    if active.foreground != desired.foreground {
+        queue!(out, SetForegroundColor(screen_color(desired.foreground)))?;
+    }
+    if active.background != desired.background {
+        queue!(out, SetBackgroundColor(screen_color(desired.background)))?;
+    }
+    *active = desired;
+    Ok(())
+}
+
+/// Emit changed cells only. A whole-screen clear is reserved for the first
+/// frame and for a dimension change; status and content updates move to their
+/// changed runs and repaint exactly those cells.
+fn paint_screen_diff(previous: Option<&Screen>, desired: &Screen, out: &mut impl Write) -> io::Result<()> {
+    let resized = previous.is_none_or(|previous| {
+        previous.cols != desired.cols || previous.rows != desired.rows
+    });
+    if resized {
+        queue!(out, Clear(ClearType::All))?;
+    }
+
+    let blank = Cell::default();
+    let mut active = CellStyle::default();
+    for row in 0..desired.rows {
+        let mut col = 0;
+        while col < desired.cols {
+            let index = row * desired.cols + col;
+            let old = if resized {
+                blank
+            } else {
+                previous.unwrap().cells[index]
+            };
+            if old == desired.cells[index] {
+                col += 1;
+                continue;
+            }
+
+            let start = col;
+            while col < desired.cols {
+                let index = row * desired.cols + col;
+                let old = if resized {
+                    blank
+                } else {
+                    previous.unwrap().cells[index]
+                };
+                if old == desired.cells[index] {
+                    break;
+                }
+                col += 1;
+            }
+            queue!(out, MoveTo(start as u16, row as u16))?;
+            let mut text = String::new();
+            for cell in &desired.cells[row * desired.cols + start..row * desired.cols + col] {
+                if active != cell.style {
+                    if !text.is_empty() {
+                        queue!(out, Print(&text))?;
+                        text.clear();
+                    }
+                    emit_style(out, &mut active, cell.style)?;
+                }
+                text.push(cell.glyph);
+            }
+            if !text.is_empty() {
+                queue!(out, Print(&text))?;
+            }
+        }
+    }
+
+    let cursor_changed = previous.is_none_or(|previous| {
+        previous.cursor_visible != desired.cursor_visible
+            || (desired.cursor_visible
+                && (previous.cursor_col != desired.cursor_col
+                    || previous.cursor_row != desired.cursor_row))
+    });
+    let changed = resized || active != CellStyle::default() || cursor_changed
+        || previous.is_none_or(|previous| previous.cells != desired.cells);
+    if changed {
+        queue!(out, ResetColor)?;
+    }
+    if desired.cursor_visible {
+        if changed {
+            queue!(
+                out,
+                MoveTo(desired.cursor_col as u16, desired.cursor_row as u16),
+                Show
+            )?;
+        }
+    } else if cursor_changed {
+        queue!(out, Hide)?;
+    }
+    Ok(())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
@@ -142,6 +391,7 @@ pub(super) struct Console {
     input_overflow: bool,
     script: Option<shellio::ScriptInput>,
     page_url: String,
+    screen: Option<Screen>,
     dirty: bool,
 }
 
@@ -182,14 +432,9 @@ fn strip_scheme(url: &str) -> &str {
 }
 
 impl Console {
-    pub fn start() -> io::Result<Option<Self>> {
-        let lease = match vshell::terminal_initial_lease() {
-            Ok(lease) => lease,
-            Err(vshell::TerminalLeaseError::Unsupported) => return Ok(None),
-            Err(error) => return Err(lease_error(error)),
-        };
-        let mut console = Self {
-            lease: Some(lease),
+    fn new(lease: Option<TerminalLease>) -> Self {
+        Self {
+            lease,
             parked: None,
             raw: false,
             tab: Tab::Nav,
@@ -211,8 +456,18 @@ impl Console {
             input_overflow: false,
             script: None,
             page_url: String::new(),
+            screen: None,
             dirty: true,
+        }
+    }
+
+    pub fn start() -> io::Result<Option<Self>> {
+        let lease = match vshell::terminal_initial_lease() {
+            Ok(lease) => lease,
+            Err(vshell::TerminalLeaseError::Unsupported) => return Ok(None),
+            Err(error) => return Err(lease_error(error)),
         };
+        let mut console = Self::new(Some(lease));
         console.activate()?;
         Ok(Some(console))
     }
@@ -249,8 +504,11 @@ impl Console {
     }
 
     fn set_status(&mut self, text: impl Into<String>, is_error: bool) {
-        self.status_line = Some((text.into(), is_error));
-        self.dirty = true;
+        let status = Some((text.into(), is_error));
+        if self.status_line != status {
+            self.status_line = status;
+            self.dirty = true;
+        }
     }
 
     fn activate(&mut self) -> io::Result<()> {
@@ -265,6 +523,7 @@ impl Console {
         )?;
         #[cfg(any(unix, target_os = "trueos"))]
         event::discard_buffered_input()?;
+        self.screen = None;
         self.dirty = true;
         self.draw()?;
         self.lease
@@ -288,6 +547,7 @@ impl Console {
         );
         let raw = terminal::disable_raw_mode();
         self.raw = false;
+        self.screen = None;
         screen.and(raw)
     }
 
@@ -312,33 +572,7 @@ impl Console {
     /// Poll terminal RX only; Winit keeps ownership of browser-window events.
     pub fn poll(&mut self) -> io::Result<Vec<Command>> {
         for line in shellio::take_output() {
-            if self.history.len() == MAX_LOG_LINES {
-                self.history.pop_front();
-                self.log_scroll = self.log_scroll.saturating_sub(1);
-            }
-            let lower = line.to_ascii_lowercase();
-            let is_err = lower.contains("failed")
-                || lower.contains("error")
-                || lower.contains("rejected")
-                || lower.contains("enter an https")
-                || lower.contains("wait for the page")
-                || lower.contains("no page is loaded")
-                || lower.contains("exceeds")
-                || lower.contains("too long");
-            if is_err {
-                self.status_line = Some((line.clone(), true));
-            } else if line.starts_with("hull: downloading ")
-                || line.starts_with("hull: page scripts")
-                || line.starts_with("hull: opening ")
-                || line.starts_with("hull: download accepted")
-            {
-                self.status_line = Some((line.clone(), false));
-            }
-            self.history.push_back(line);
-            if self.log_follow {
-                self.log_scroll = self.history.len().saturating_sub(1);
-            }
-            self.dirty = true;
+            self.receive_output(line);
         }
         if let Some(ticket) = &self.parked {
             match ticket.poll_reentry().map_err(lease_error)? {
@@ -374,6 +608,41 @@ impl Console {
             self.draw()?;
         }
         Ok(commands)
+    }
+
+    fn receive_output(&mut self, line: String) {
+        if self.history.len() == MAX_LOG_LINES {
+            self.history.pop_front();
+            self.log_scroll = self.log_scroll.saturating_sub(1);
+        }
+        let lower = line.to_ascii_lowercase();
+        let is_err = lower.contains("failed")
+            || lower.contains("error")
+            || lower.contains("rejected")
+            || lower.contains("enter an https")
+            || lower.contains("wait for the page")
+            || lower.contains("no page is loaded")
+            || lower.contains("exceeds")
+            || lower.contains("too long");
+        if is_err {
+            self.set_status(line.clone(), true);
+        } else if line.starts_with("hull: downloading ")
+            || line.starts_with("hull: page scripts")
+            || line.starts_with("hull: opening ")
+            || line.starts_with("hull: download accepted")
+        {
+            self.set_status(line.clone(), false);
+        }
+        self.history.push_back(line);
+        if self.log_follow {
+            self.log_scroll = self.history.len().saturating_sub(1);
+        }
+        // Frame diagnostics and other background output only change the screen
+        // when the Logs tab is visible. Their status changes already marked the
+        // console dirty through set_status above.
+        if self.tab == Tab::Logs {
+            self.dirty = true;
+        }
     }
 
     fn handle_paste(&mut self, text: &str) {
@@ -790,18 +1059,18 @@ impl Console {
         }
         let width = cols as usize;
         let height = rows as usize;
-        let mut out = io::stdout();
+        let mut frame = Vec::new();
         queue!(
-            out,
+            frame,
             Hide,
             ResetColor,
             MoveTo(0, 0),
             Clear(ClearType::All)
         )?;
 
-        self.draw_header(&mut out, width)?;
+        self.draw_header(&mut frame, width)?;
         if height >= 2 {
-            self.draw_tabs(&mut out, width)?;
+            self.draw_tabs(&mut frame, width)?;
         }
 
         let body_y: u16 = if height >= 6 { 3 } else { 2 };
@@ -810,14 +1079,14 @@ impl Console {
 
         if body_h > 0 {
             match self.tab {
-                Tab::Nav => self.draw_nav(&mut out, body_y, width, body_h)?,
-                Tab::Scripts => self.draw_scripts(&mut out, body_y, width, body_h)?,
-                Tab::Logs => self.draw_logs(&mut out, body_y, width, body_h)?,
+                Tab::Nav => self.draw_nav(&mut frame, body_y, width, body_h)?,
+                Tab::Scripts => self.draw_scripts(&mut frame, body_y, width, body_h)?,
+                Tab::Logs => self.draw_logs(&mut frame, body_y, width, body_h)?,
             }
         }
 
         let footer_y = rows.saturating_sub(footer_rows as u16);
-        self.draw_footer(&mut out, footer_y, width, footer_rows)?;
+        self.draw_footer(&mut frame, footer_y, width, footer_rows)?;
 
         // Restore hardware cursor when editing text.
         if self.tab == Tab::Nav && self.nav_focus == NavFocus::Navbar && body_h >= 3 {
@@ -826,7 +1095,7 @@ impl Console {
             let input_avail = inner_w.saturating_sub(prefix_len);
             let visible_chars = self.input.chars().count().min(input_avail);
             let cx = (1 + prefix_len + visible_chars).min(width.saturating_sub(2));
-            queue!(out, MoveTo(cx as u16, body_y + 1), Show)?;
+            queue!(frame, MoveTo(cx as u16, body_y + 1), Show)?;
         } else if self.tab == Tab::Scripts && self.script.is_some() && body_h >= 3 {
             let composer_h = 3usize.min(body_h);
             let composer_y = body_y + body_h.saturating_sub(composer_h) as u16;
@@ -835,11 +1104,19 @@ impl Console {
             let input_avail = inner_w.saturating_sub(prefix.len());
             let visible_chars = self.input.chars().count().min(input_avail);
             let cx = (1 + prefix.len() + visible_chars).min(width.saturating_sub(2));
-            queue!(out, MoveTo(cx as u16, composer_y + 1), Show)?;
+            queue!(frame, MoveTo(cx as u16, composer_y + 1), Show)?;
         }
 
-        queue!(out, ResetColor)?;
-        out.flush()?;
+        queue!(frame, ResetColor)?;
+        let desired = Screen::from_ansi(width, height, &frame)?;
+        let mut output = Vec::new();
+        paint_screen_diff(self.screen.as_ref(), &desired, &mut output)?;
+        if !output.is_empty() {
+            let mut console = io::stdout();
+            console.write_all(&output)?;
+            console.flush()?;
+        }
+        self.screen = Some(desired);
         self.dirty = false;
         Ok(())
     }
@@ -1647,6 +1924,75 @@ fn lease_error(error: vshell::TerminalLeaseError) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_frame(status: &str, color: Color) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        queue!(
+            bytes,
+            Hide,
+            ResetColor,
+            MoveTo(0, 0),
+            Clear(ClearType::All),
+            MoveTo(0, 0),
+            SetForegroundColor(Color::Cyan),
+            Print("HULL"),
+            ResetColor,
+            MoveTo(0, 3),
+            Print("constant body"),
+            MoveTo(0, 5),
+            SetForegroundColor(color),
+            Print(status),
+            ResetColor,
+            Hide
+        )
+        .unwrap();
+        bytes
+    }
+
+    #[test]
+    fn status_change_paints_only_changed_cells_without_clearing_the_frame() {
+        crossterm::style::force_color_output(true);
+        let first = Screen::from_ansi(16, 6, &sample_frame("ready", Color::Green)).unwrap();
+        let second = Screen::from_ansi(16, 6, &sample_frame("failed", Color::Yellow)).unwrap();
+        let mut diff = Vec::new();
+        paint_screen_diff(Some(&first), &second, &mut diff).unwrap();
+
+        assert!(!diff.windows(4).any(|bytes| bytes == b"\x1b[2J"));
+        assert!(!String::from_utf8_lossy(&diff).contains("constant body"));
+        assert!(diff.windows(6).any(|bytes| bytes == b"\x1b[6;1H"));
+
+        let mut replay = first;
+        replay.apply_ansi(&diff).unwrap();
+        assert_eq!(replay.cells, second.cells);
+
+        let mut unchanged = Vec::new();
+        paint_screen_diff(Some(&second), &second, &mut unchanged).unwrap();
+        assert!(unchanged.is_empty());
+    }
+
+    #[test]
+    fn hidden_frame_diagnostics_do_not_dirty_the_console() {
+        let mut console = Console::new(None);
+        console.dirty = false;
+        console.receive_output("hull: f=1 attempts=1 published=0 busy=0 reason=image".into());
+        assert_eq!(console.history.len(), 1);
+        assert!(!console.dirty);
+
+        console.tab = Tab::Logs;
+        console.receive_output("hull: published=1 f=1".into());
+        assert!(console.dirty);
+
+        console.tab = Tab::Nav;
+        console.dirty = false;
+        let status = "hull: downloading https://example.com/";
+        console.receive_output(status.into());
+        assert!(console.dirty);
+        assert_eq!(console.status_line.as_ref().map(|(text, _)| text.as_str()), Some(status));
+
+        console.dirty = false;
+        console.receive_output(status.into());
+        assert!(!console.dirty, "an unchanged status must not repaint");
+    }
 
     #[test]
     fn seeds_bookmarks_from_startup_json() {
