@@ -61,6 +61,7 @@ impl Adapter<'_> {
             window: self.gateway.window.clone(),
             initial_nodes: self.gateway.initial_nodes,
             mutation_bytes: self.gateway.mutation_bytes,
+            selection: self.gateway.selection.clone(),
         };
         reader.call(&request).map_err(host_error)
     }

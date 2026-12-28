@@ -159,6 +159,12 @@ struct InitialRender {
     snapshot: Option<rp5::Document>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ContextAction {
+    Copy,
+    Paste,
+}
+
 pub(super) struct Runtime {
     load_resources: bool,
     _task: trueos::worker::JoinHandle<()>,
@@ -168,6 +174,7 @@ pub(super) struct Runtime {
     pages: watch::Sender<Option<Page>>,
     reports: mpsc::Receiver<Report>,
     input: mpsc::Sender<InputPacket>,
+    context: mpsc::Sender<ContextAction>,
     pasted: Arc<Mutex<VecDeque<PastedScript>>>,
     losses: watch::Sender<InputLoss>,
     sequence: u64,
@@ -182,6 +189,7 @@ impl Runtime {
         let (pages, page_rx) = watch::channel(None);
         let (reports_tx, reports) = mpsc::channel(128);
         let (input, input_rx) = mpsc::channel(INPUT_CAPACITY);
+        let (context, context_rx) = mpsc::channel(16);
         let pasted = Arc::new(Mutex::new(VecDeque::new()));
         let (losses, loss_rx) = watch::channel(InputLoss::default());
         let initial = Arc::new(Mutex::new(InitialRender::default()));
@@ -210,7 +218,7 @@ impl Runtime {
                 local.block_on(
                     &runtime,
                     Box::pin(worker(
-                        page_rx, reports_tx, input_rx, loss_rx, pasted, initial, exhausted, wake,
+                        page_rx, reports_tx, input_rx, context_rx, loss_rx, pasted, initial, exhausted, wake,
                         stopped, published, window,
                     )),
                 );
@@ -223,6 +231,7 @@ impl Runtime {
             pages,
             reports,
             input,
+            context,
             pasted,
             losses,
             sequence: 0,
@@ -305,12 +314,28 @@ impl Runtime {
     /// Called after native creation/resize has updated the very same content
     /// viewport used by layout. State reads do not execute guest callbacks.
     pub fn update_viewport(&mut self, inner_width: u32, inner_height: u32) {
+        let mut window = self.window.lock().unwrap();
+        let revision = window
+            .as_ref()
+            .map_or(1, |metrics| metrics.revision.saturating_add(1));
+        #[cfg(target_os = "trueos")]
+        let metrics = WindowMetrics::current_output(inner_width, inner_height, revision);
+        #[cfg(not(target_os = "trueos"))]
         let metrics = WindowMetrics {
-            inner_width,
-            inner_height,
+            revision,
+            ..WindowMetrics::new(inner_width, inner_height)
         };
-        *self.window.lock().unwrap() = Some(metrics);
+        *window = Some(metrics);
+        drop(window);
         self.wake.notify_one();
+    }
+
+    pub fn context_copy(&self) -> bool {
+        self.context.try_send(ContextAction::Copy).is_ok()
+    }
+
+    pub fn context_paste(&self) -> bool {
+        self.context.try_send(ContextAction::Paste).is_ok()
     }
 
     pub fn take_video_request(&self) -> Option<(u64, javascript_dom::media::Request)> {
@@ -489,6 +514,7 @@ async fn worker(
     mut pages: watch::Receiver<Option<Page>>,
     reports: mpsc::Sender<Report>,
     mut inputs: mpsc::Receiver<InputPacket>,
+    mut contexts: mpsc::Receiver<ContextAction>,
     mut losses: watch::Receiver<InputLoss>,
     pasted: Arc<Mutex<VecDeque<PastedScript>>>,
     initial: Arc<Mutex<InitialRender>>,
@@ -510,15 +536,20 @@ async fn worker(
     let mut seen_loss = 0;
     let mut reset: Option<PendingReset> = None;
     let mut deferred_input: Option<InputPacket> = None;
+    let mut seen_window_revision = 0;
     loop {
         if stopped.load(Ordering::Acquire) || trueos::worker::cancellation_requested() {
             break;
         }
         let notified = wake.notified();
+        let mut window_update = None;
         if let Some(page) = &page {
             if let Some(metrics) = *window.lock().unwrap() {
                 if let Some(window) = &page.window {
                     window.set(metrics);
+                    if metrics.revision != seen_window_revision {
+                        window_update = Some(metrics);
+                    }
                 }
             }
             publish(page, &published);
@@ -541,10 +572,12 @@ async fn worker(
                 || !pasted.lock().unwrap().is_empty()
                 || deferred_input.is_some()
                 || !inputs.is_empty()
+                || !contexts.is_empty()
                 || reset.is_some()
                 || page
                     .as_ref()
                     .is_some_and(|page| page.media.borrow().receipt.is_some()));
+        let runnable = runnable || window_update.is_some();
         let mut delay = if runnable {
             Duration::ZERO
         } else {
@@ -604,6 +637,10 @@ async fn worker(
                 }
             }
             if incoming.as_ref().map(|p| p.revision) != page.as_ref().map(|p| p.revision) {
+                seen_window_revision = window
+                    .lock()
+                    .unwrap()
+                    .map_or(0, |metrics| metrics.revision);
                 page = incoming.map(|p| LocalPage {
                     revision: p.revision,
                     generation: p.generation,
@@ -779,6 +816,49 @@ async fn worker(
         let Some(engine) = &mut engine else {
             continue;
         };
+        if let Some(metrics) = window_update.take() {
+            seen_window_revision = metrics.revision;
+            let result = engine.dispatch_json(
+                json!({
+                    "kind": "__hull_viewport",
+                    "revision": metrics.revision,
+                    "innerWidth": metrics.inner_width,
+                    "innerHeight": metrics.inner_height,
+                    "devicePixelRatio": metrics.device_pixel_ratio,
+                })
+                .to_string()
+                .as_bytes(),
+            );
+            if let Err(error) = result {
+                let _ = reports.try_send(Report::JobError {
+                    generation: page.generation,
+                    error,
+                });
+            }
+            publish(page, &published);
+            flush_console(engine, page.generation, &reports);
+            continue;
+        }
+        if let Ok(action) = contexts.try_recv() {
+            let action = match action {
+                ContextAction::Copy => "copy",
+                ContextAction::Paste => "paste",
+            };
+            let result = engine.dispatch_json(
+                json!({"kind": "__hull_context_action", "action": action})
+                    .to_string()
+                    .as_bytes(),
+            );
+            if let Err(error) = result {
+                let _ = reports.try_send(Report::JobError {
+                    generation: page.generation,
+                    error,
+                });
+            }
+            publish(page, &published);
+            flush_console(engine, page.generation, &reports);
+            continue;
+        }
         if engine.execution_budget_exhausted()
             || (exhausted.load(Ordering::Acquire) == page.revision)
         {

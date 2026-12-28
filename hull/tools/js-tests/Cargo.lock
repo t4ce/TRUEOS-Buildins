@@ -46,26 +46,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bytemuck"
-version = "1.25.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
-dependencies = [
- "bytemuck_derive",
-]
-
-[[package]]
-name = "bytemuck_derive"
-version = "1.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a1f896587b6f2c069c73d2f0913e2d590c3990285cd2f0b6aa02b786b4c679c"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.9",
-]
-
-[[package]]
 name = "bytes"
 version = "1.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -115,15 +95,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7cbcb5224cf18d0beaecf52c52a58b248213de007fa72bc212d916224e26ceb8"
 dependencies = [
  "memchr",
-]
-
-[[package]]
-name = "core_maths"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77745e017f5edba1a9c1d854f6f3a52dac8a12dd5af5d2f54aecf61e43d80d30"
-dependencies = [
- "libm",
 ]
 
 [[package]]
@@ -193,7 +164,6 @@ checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
  "block-buffer",
  "crypto-common",
- "subtle",
 ]
 
 [[package]]
@@ -257,15 +227,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
-name = "font-types"
-version = "0.12.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "835ae9d781464a79026cde387f9cbc650c9a4909d7cf7e658b127e3c35d2f35d"
-dependencies = [
- "bytemuck",
-]
-
-[[package]]
 name = "form_urlencoded"
 version = "1.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -304,15 +265,6 @@ dependencies = [
  "foldhash",
  "serde",
  "serde_core",
-]
-
-[[package]]
-name = "hmac"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
-dependencies = [
- "digest",
 ]
 
 [[package]]
@@ -461,6 +413,7 @@ dependencies = [
 [[package]]
 name = "infer"
 version = "0.22.0-trueos.1"
+source = "git+https://github.com/t4ce/infer.git?rev=edd2a6401bfd38d71e3d0c90ec9cdfbaba609338#edd2a6401bfd38d71e3d0c90ec9cdfbaba609338"
 
 [[package]]
 name = "itertools"
@@ -576,6 +529,10 @@ dependencies = [
  "autocfg",
  "libm",
 ]
+
+[[package]]
+name = "o1ui5"
+version = "0.1.0"
 
 [[package]]
 name = "once_cell"
@@ -760,18 +717,6 @@ name = "raw-window-handle"
 version = "0.6.2"
 
 [[package]]
-name = "read-fonts"
-version = "0.41.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "046a7d674daf459825b32f5062056d6882db0d2f5a479fbd76ccfc870ac18709"
-dependencies = [
- "bytemuck",
- "core_maths",
- "font-types",
- "once_cell",
-]
-
-[[package]]
 name = "rjqry"
 version = "0.1.0"
 
@@ -835,17 +780,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sha1"
-version = "0.10.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3bf829a2d51ab4a5ddf1352d8470c140cadc8301b2ae1789db023f01cedd6ba"
-dependencies = [
- "cfg-if",
- "cpufeatures",
- "digest",
-]
-
-[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -867,17 +801,6 @@ name = "siphasher"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
-
-[[package]]
-name = "skrifa"
-version = "0.44.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "819ab7d62b1d3e72d9d9dea5650bac30424f9111364bb94928dbf5ecad1baa68"
-dependencies = [
- "bytemuck",
- "core_maths",
- "read-fonts",
-]
 
 [[package]]
 name = "smallvec"
@@ -927,12 +850,6 @@ dependencies = [
  "quote",
  "syn 1.0.109",
 ]
-
-[[package]]
-name = "subtle"
-version = "2.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "syn"
@@ -1012,22 +929,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 
 [[package]]
-name = "trueos-crypto"
-version = "0.1.0"
-dependencies = [
- "hmac",
- "sha1",
-]
-
-[[package]]
-name = "trueos-fs"
-version = "0.0.1"
-dependencies = [
- "infer",
- "trueos-crypto",
-]
-
-[[package]]
 name = "trueos-ide"
 version = "0.1.0"
 dependencies = [
@@ -1042,13 +943,6 @@ name = "trueos-io"
 version = "0.1.0"
 dependencies = [
  "core3",
-]
-
-[[package]]
-name = "trueos-math"
-version = "0.1.0"
-dependencies = [
- "libm",
 ]
 
 [[package]]
@@ -1122,12 +1016,10 @@ version = "0.1.0"
 dependencies = [
  "hashbrown",
  "infer",
+ "o1ui5",
  "serde",
  "serde_json",
- "skrifa",
  "spin",
- "trueos-fs",
- "trueos-math",
 ]
 
 [[package]]

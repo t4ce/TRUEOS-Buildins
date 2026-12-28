@@ -6,7 +6,9 @@
 //! original Blueprint facade.
 
 use crate::ui4_solara_text::Frame;
-pub use crate::ui4_solara_text::{Damage, Error, SpriteCorner, SpriteQuad};
+pub use crate::ui4_solara_text::{
+    Damage, Error, MenuCloseReason, MenuEntry, SpriteCorner, SpriteQuad,
+};
 pub use v::bp_abi::TrueosUi4ButtonRegionV1 as ButtonRegion;
 
 /// A simple Hull microfont run in physical foreground pixels. All fonts use
@@ -141,6 +143,21 @@ impl SceneTarget {
             -7 => Err(Error::Busy),
             _ => Err(Error::InvalidState),
         }
+    }
+    /// Attach a standing UI4-owned context menu over this window.
+    pub fn register_context_menu<S>(&mut self, entries: &[MenuEntry<'_, S>]) -> Result<(), Error> {
+        self.surface.register_context_menu(entries)
+    }
+    /// Run the selected standing-menu row without drawing or hit-testing it.
+    pub fn pump_context_menu<S>(
+        &mut self,
+        entries: &[MenuEntry<'_, S>],
+        state: &mut S,
+    ) -> Result<Option<MenuCloseReason>, Error> {
+        self.surface.pump_context_menu(entries, state)
+    }
+    pub fn clear_context_menu(&mut self) -> Result<(), Error> {
+        self.surface.clear_context_menu()
     }
     pub fn draw_sprite_commands(&mut self, commands: &[SpriteCommand]) -> Result<(), Error> {
         self.surface.draw_sprite_commands(commands)

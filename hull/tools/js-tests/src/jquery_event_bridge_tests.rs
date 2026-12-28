@@ -13,7 +13,8 @@ fn fixture() -> Engine {
         Rc::new(RefCell::new(rp5::parse("<main><button></button></main>"))),
         Rc::new(Cell::new(javascript_dom::WindowMetrics {
             inner_width: 1280,
-            inner_height: 720,
+            inner_height: 752,
+            ..javascript_dom::WindowMetrics::new(0, 0)
         })),
     )
     .unwrap();

@@ -1,4 +1,3 @@
-//! Dimensions shared by the Winit window and Hull's content viewport.
+//! Initial UI4 frame dimensions for the Hull web viewport.
 
-pub(super) const HEIGHT: u32 = 32;
-pub(super) const INITIAL_CONTENT: (u32, u32) = (1280, 720);
+pub(super) const INITIAL_FRAME: (u32, u32) = (1280, 752);

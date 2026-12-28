@@ -24,6 +24,8 @@ pub(super) mod cookies;
 pub(super) mod timers;
 #[path="javascript_media.rs"]
 pub(super) mod media;
+#[path = "javascript_range.rs"]
+mod range_api;
 
 pub(super) fn install_url_with_timers(engine: &mut Engine, timers:Option<timers::SharedTimers>)->Result<(),String>{url_api::install_with_timers(engine,timers)}
 pub(super) fn install_url_only(engine: &mut Engine) -> Result<(), String> {
@@ -40,10 +42,49 @@ pub(super) struct ScriptState {
 pub(super) type SharedScriptState = Rc<RefCell<ScriptState>>;
 
 pub(super) type SharedCurrentScript = Rc<Cell<Option<usize>>>;
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct WindowMetrics {
     pub inner_width: u32,
     pub inner_height: u32,
+    pub device_pixel_ratio: f32,
+    pub forced_colors: bool,
+    pub reduced_motion: bool,
+    pub standalone: bool,
+    pub fullscreen: bool,
+    pub revision: u64,
+}
+
+impl WindowMetrics {
+    pub fn new(inner_width: u32, inner_height: u32) -> Self {
+        Self {
+            inner_width,
+            inner_height,
+            device_pixel_ratio: 1.0,
+            forced_colors: false,
+            reduced_motion: false,
+            standalone: false,
+            fullscreen: false,
+            revision: 0,
+        }
+    }
+
+    #[cfg(target_os = "trueos")]
+    pub fn current_output(inner_width: u32, inner_height: u32, revision: u64) -> Self {
+        let mut metrics = Self::new(inner_width, inner_height);
+        metrics.revision = revision;
+        // CSS defines the reference pixel at 96 dpi. The kernel's display
+        // metric conversion gives physical pixels per metre, so the same
+        // density fact used by UI4 apps and the ruler becomes browser DPR.
+        if let Ok((pixels_per_metre, _)) = trueos::ui4_scene::physical_extent(1_000, 1_000)
+            && pixels_per_metre != 0
+        {
+            metrics.device_pixel_ratio = pixels_per_metre as f32 / 3_779.527_6;
+        }
+        // Hull opens an application frame, not a fullscreen browsing context.
+        // Change this only from a real window-mode capability.
+        metrics.fullscreen = false;
+        metrics
+    }
 }
 pub(super) type SharedWindowMetrics = Rc<Cell<WindowMetrics>>;
 const MAX_STRING_BYTES: usize = 256 * 1024;
@@ -140,6 +181,7 @@ fn install_gateway_with_scripts(
         style_locks:Default::default(),
         initial_nodes,
         mutation_bytes: 0,
+        selection: range_api::SelectionState::default(),
     };
     engine.bind_host_handler("__hullDom", move |bytes| {
         let request: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
@@ -170,7 +212,12 @@ fn install_gateway_with_scripts(
             &format!("({})(request);", include_str!("javascript_url.js")),
         )
         .replace("/* HULL_NAVIGATION */", include_str!("javascript_navigation.js"))
-        .replace("/* HULL_NAVIGATOR */", include_str!("javascript_navigator.js"));
+        .replace("/* HULL_NAVIGATOR */", include_str!("javascript_navigator.js"))
+        .replace(
+            "/* HULL_WINDOW_ENVIRONMENT */",
+            include_str!("javascript_window_environment.js"),
+        )
+        .replace("/* HULL_RANGE */", include_str!("javascript_range.js"));
     engine.eval(source.as_bytes(), "hull:dom", false)?;
     engine.bind_message_handler("__hullInputReceive")
 }
@@ -184,6 +231,33 @@ fn input<'a>(request: &'a [Value], index: usize) -> DomResult<&'a str> {
         .get(index)
         .and_then(Value::as_str)
         .ok_or_else(|| failure("TypeError", "Expected a DOM string"))
+}
+
+fn media_matches(query: &str, metrics: WindowMetrics) -> bool {
+    let query = query.trim().to_ascii_lowercase();
+    match query.as_str() {
+        "(forced-colors: active)" => metrics.forced_colors,
+        "(forced-colors: none)" => !metrics.forced_colors,
+        "(prefers-reduced-motion: reduce)" => metrics.reduced_motion,
+        "(prefers-reduced-motion: no-preference)" => !metrics.reduced_motion,
+        "(display-mode: standalone)" => metrics.standalone,
+        "(display-mode: fullscreen)" => metrics.fullscreen,
+        "(display-mode: browser)" => !metrics.standalone && !metrics.fullscreen,
+        "(display-mode: minimal-ui)"
+        | "(display-mode: picture-in-picture)"
+        | "(display-mode: window-controls-overlay)" => false,
+        _ if query.starts_with("(resolution:") && query.ends_with("dppx)") => {
+            query["(resolution:".len()..query.len() - "dppx)".len()]
+                .trim()
+                .parse::<f32>()
+                .is_ok_and(|resolution| {
+                    let difference = resolution - metrics.device_pixel_ratio;
+                    (-0.001..=0.001).contains(&difference)
+                })
+        }
+        // Unknown media features do not match the current environment.
+        _ => false,
+    }
 }
 
 struct Gateway {
@@ -200,6 +274,7 @@ struct Gateway {
     page_url: String,
     initial_nodes: usize,
     mutation_bytes: usize,
+    selection: range_api::SelectionState,
 }
 impl Gateway {
     fn charge(&mut self, bytes: usize, add_node: bool) -> DomResult<()> {
@@ -270,6 +345,9 @@ impl Gateway {
             .as_array()
             .ok_or_else(|| failure("TypeError", "Expected a DOM request"))?;
         let operation = input(args, 0)?;
+        if operation.starts_with("range") || operation.starts_with("selection") {
+            return range_api::call(self, args);
+        }
         if operation=="mediaNavigation" {
             if self.script_state.borrow().media_navigation && input(args,1)?.starts_with("location") {
                 if let Some(media)=&self.media {
@@ -320,8 +398,19 @@ impl Gateway {
         if operation == "window" {
             return Ok(self.window.as_ref().map_or(Value::Null, |window| {
                 let metrics = window.get();
-                json!({"innerWidth": metrics.inner_width, "innerHeight": metrics.inner_height})
+                json!({
+                    "innerWidth": metrics.inner_width,
+                    "innerHeight": metrics.inner_height,
+                    "devicePixelRatio": metrics.device_pixel_ratio,
+                })
             }));
+        }
+        if operation == "matchMedia" {
+            let query = input(args, 1)?;
+            let Some(window) = self.window.as_ref() else {
+                return Err(failure("NotSupportedError", "No viewport environment"));
+            };
+            return Ok(json!(media_matches(query, window.get())));
         }
         let id = args
             .get(1)

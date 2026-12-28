@@ -4,7 +4,9 @@
 use num_traits::Float;
 use alloc::{string::{String, ToString}, vec::Vec, borrow::ToOwned, format, vec};
 use alloc::collections::VecDeque;
-use hashbrown::{HashMap, HashSet};
+use hashbrown::HashMap;
+#[cfg(test)]
+use hashbrown::HashSet;
 use crate::execution::{Duration, Instant};
 use trueos::logl;
 use trueos::ui4_scene::{

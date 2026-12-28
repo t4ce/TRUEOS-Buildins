@@ -10,7 +10,7 @@ use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
 use alloc::collections::VecDeque;
 use trueos::ui4_scene::output_dimensions;
-use trueos::ui4_winit::{Damage, Error, SceneTarget};
+use trueos::ui4_winit::{Damage, Error, MenuEntry, SceneTarget};
 use trueos::{logl, netfs, vshell};
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
@@ -41,6 +41,22 @@ mod shellio;
 mod snapshot;
 mod viewport;
 
+const CONTEXT_COPY: u8 = 1;
+const CONTEXT_PASTE: u8 = 2;
+
+fn context_copy(actions: &mut u8) {
+    *actions |= CONTEXT_COPY;
+}
+
+fn context_paste(actions: &mut u8) {
+    *actions |= CONTEXT_PASTE;
+}
+
+const HULL_CONTEXT_MENU: [MenuEntry<'static, u8>; 2] = [
+    MenuEntry::new("Copy", context_copy),
+    MenuEntry::new("Paste", context_paste),
+];
+
 #[derive(Default)]
 struct Hull {
     window: Option<Box<dyn Window>>,
@@ -50,6 +66,9 @@ struct Hull {
     redraw_reason: &'static str,
     frame_counter: shellio::FrameCounter,
     shingle: Option<render::ShinglePass>,
+    static_scene: render::StaticScene,
+    microfont_atlas: Option<render::MicrofontAtlas>,
+    atlas_request: Option<render::AtlasRequest>,
     links: links::Links,
     viewport: viewport::Viewport,
     shift_scroll: bool,
@@ -184,30 +203,28 @@ impl Hull {
         event_loop: &dyn ActiveEventLoop,
     ) -> Result<(), Box<dyn core::error::Error>> {
         let (width, height) = output_dimensions().map_err(|error| format!("{error:?}"))?;
-        let (content_width, content_height) = chrome::INITIAL_CONTENT;
-        let frame_height = content_height + chrome::HEIGHT;
+        let (frame_width, frame_height) = chrome::INITIAL_FRAME;
         let attributes = WindowAttributes::default()
-            .with_surface_size(PhysicalSize::new(content_width, frame_height))
+            .with_surface_size(PhysicalSize::new(frame_width, frame_height))
             .with_position(PhysicalPosition::new(
-                ((i64::from(width) - i64::from(content_width)) / 2) as i32,
+                ((i64::from(width) - i64::from(frame_width)) / 2) as i32,
                 ((i64::from(height) - i64::from(frame_height)) / 2) as i32,
             ));
         let window = event_loop.create_streaming_window(attributes)?;
         javascript_input::enable(window.as_ref());
         let size = window.surface_size();
-        self.target = Some(
+        let mut target =
             SceneTarget::for_window(window.trueos_window_id(), size.width, size.height)
-                .map_err(|error| format!("{error:?}"))?,
-        );
-        self.viewport
-            .resize_with_origin(size.width, size.height, 0, chrome::HEIGHT);
+                .map_err(|error| format!("{error:?}"))?;
+        target
+            .register_context_menu(&HULL_CONTEXT_MENU)
+            .map_err(|error| format!("{error:?}"))?;
+        self.target = Some(target);
+        self.viewport.resize(size.width, size.height);
         if let Some(javascript) = &mut self.javascript {
             let (width, height) = self.viewport.extent();
             javascript.update_viewport(width, height);
         }
-        self.frame_dirty = true;
-        self.redraw_reason = "initial";
-        window.request_redraw();
         self.window = Some(window);
         shellio::line("hull: enter an HTTPS URL to download, parse and display it");
         shellio::line(
@@ -241,10 +258,6 @@ impl Hull {
                 }
                 // A pending old frame must not publish after its assets retire.
                 self.pending_publish = false;
-                self.frame_dirty = true;
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
                 self.page_url = url;
                 if let Some(javascript) = &mut self.javascript {
                     javascript.replace_page(self.generation, self.page_url.clone(), Vec::new());
@@ -496,6 +509,38 @@ impl Drop for Hull {
 
 impl ApplicationHandler for Hull {
     fn about_to_wait(&mut self, event_loop: &dyn ActiveEventLoop) {
+        if let Some(result) = self.atlas_request.as_mut().and_then(render::AtlasRequest::poll) {
+            self.atlas_request = None;
+            match result {
+                Ok(atlas) => {
+                    self.microfont_atlas = Some(atlas);
+                    self.layout_attempted = false;
+                }
+                Err(error) => logl::log(
+                    logl::level::WARN,
+                    format_args!("hull: microfont atlas: {error}"),
+                ),
+            }
+        }
+        let mut context_actions = 0u8;
+        if let Some(target) = &mut self.target {
+            if let Err(error) = target.pump_context_menu(&HULL_CONTEXT_MENU, &mut context_actions) {
+                logl::log(
+                    logl::level::ERROR,
+                    format_args!("hull: context menu: {error:?}"),
+                );
+            }
+        }
+        if context_actions & CONTEXT_COPY != 0
+            && let Some(javascript) = &self.javascript
+        {
+            javascript.context_copy();
+        }
+        if context_actions & CONTEXT_PASTE != 0
+            && let Some(javascript) = &self.javascript
+        {
+            javascript.context_paste();
+        }
         self.poll_javascript_input();
         if let Some(javascript) = &mut self.javascript {
             let reports=javascript.poll();
@@ -644,13 +689,7 @@ impl ApplicationHandler for Hull {
         self.css.poll_downloads();
         // Images and persistence can only begin after this navigation's initial
         // layout and text have successfully published. Neither gates navigation.
-        if self.images.poll() {
-            self.frame_dirty = true;
-            self.redraw_reason = "image";
-            if let Some(window) = &self.window {
-                window.request_redraw();
-            }
-        }
+        let _ = self.images.poll();
         if self.published_generation == Some(self.generation) {
             self.snapshot.poll();
         }
@@ -691,6 +730,29 @@ impl ApplicationHandler for Hull {
                 }
                 self.viewport
                     .set_document(right.ceil() as u32, bottom.ceil() as u32);
+                let needs_atlas = self.microfont_atlas.as_ref()
+                    .is_none_or(|atlas| !atlas.covers_runs(&layout.text_runs));
+                if needs_atlas && self.atlas_request.is_none() {
+                    match render::MicrofontAtlas::request(&layout.text_runs) {
+                        Ok(request) => self.atlas_request = Some(request),
+                        Err(error) => logl::log(
+                            logl::level::WARN,
+                            format_args!("hull: microfont atlas request: {error}"),
+                        ),
+                    }
+                }
+                self.static_scene =
+                    render::static_scene(&layout, &self.viewport, self.microfont_atlas.as_ref());
+                if self.static_scene.dropped != 0 {
+                    logl::log(
+                        logl::level::WARN,
+                        format_args!(
+                            "hull: O1UI5 seed truncated shingles={} dropped={}",
+                            self.static_scene.shingles.len(),
+                            self.static_scene.dropped,
+                        ),
+                    );
+                }
                 self.images.collect(
                     self.document.as_ref().unwrap(),
                     &self.page_url,
@@ -766,8 +828,7 @@ impl ApplicationHandler for Hull {
                 self.links.cancel();
                 self.frame_dirty = true;
                 self.redraw_reason = "resize";
-                self.viewport
-                    .resize_with_origin(size.width, size.height, 0, chrome::HEIGHT);
+                self.viewport.resize(size.width, size.height);
                 if let Some(javascript) = &mut self.javascript {
                     let (width, height) = self.viewport.extent();
                     javascript.update_viewport(width, height);
@@ -840,16 +901,11 @@ impl ApplicationHandler for Hull {
                 }
                 if self.viewport.scroll_by(dx, dy) {
                     self.links.cancel();
-                    self.frame_dirty = true;
-                    self.redraw_reason = "scroll";
-                    if let Some(window) = &self.window {
-                        window.request_redraw();
-                    }
                 }
                 Ok(())
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                let changed = match &event.logical_key {
+                match &event.logical_key {
                     Key::Named(NamedKey::Escape) => {
                         // Winit delivers Escape to the app instead of applying
                         // UI4's default close. Exit through normal Drop cleanup.
@@ -858,25 +914,16 @@ impl ApplicationHandler for Hull {
                     }
                     Key::Named(NamedKey::F5) => {
                         if !self.page_url.is_empty() { self.start_page(self.page_url.clone()); }
-                        false
                     }
-                    Key::Named(NamedKey::ArrowUp) => self.viewport.scroll_by(0.0, -48.0),
-                    Key::Named(NamedKey::ArrowDown) => self.viewport.scroll_by(0.0, 48.0),
-                    Key::Named(NamedKey::ArrowLeft) => self.viewport.scroll_by(-48.0, 0.0),
-                    Key::Named(NamedKey::ArrowRight) => self.viewport.scroll_by(48.0, 0.0),
-                    Key::Named(NamedKey::PageUp) => self.viewport.page(-1),
-                    Key::Named(NamedKey::PageDown) => self.viewport.page(1),
-                    Key::Named(NamedKey::Home) => self.viewport.home(),
-                    Key::Named(NamedKey::End) => self.viewport.end(),
-                    _ => false,
-                };
-                if changed {
-                    self.links.cancel();
-                    self.frame_dirty = true;
-                    self.redraw_reason = "scroll";
-                    if let Some(window) = &self.window {
-                        window.request_redraw();
-                    }
+                    Key::Named(NamedKey::ArrowUp) => { self.viewport.scroll_by(0.0, -48.0); }
+                    Key::Named(NamedKey::ArrowDown) => { self.viewport.scroll_by(0.0, 48.0); }
+                    Key::Named(NamedKey::ArrowLeft) => { self.viewport.scroll_by(-48.0, 0.0); }
+                    Key::Named(NamedKey::ArrowRight) => { self.viewport.scroll_by(48.0, 0.0); }
+                    Key::Named(NamedKey::PageUp) => { self.viewport.page(-1); }
+                    Key::Named(NamedKey::PageDown) => { self.viewport.page(1); }
+                    Key::Named(NamedKey::Home) => { self.viewport.home(); }
+                    Key::Named(NamedKey::End) => { self.viewport.end(); }
+                    _ => {}
                 }
                 Ok(())
             }
@@ -891,9 +938,9 @@ impl ApplicationHandler for Hull {
                 if !self.pending_publish && self.frame_dirty {
                     self.frame_counter.attempt();
                     let size = window.surface_size();
-                    // Single opaque pink O1UI5 shingle: one retained
-                    // 2-triangle primitive through the shingle-floor grant.
-                    // No SceneTarget text, border, image or chrome passes.
+                    // One static O1UI5 color scene derived from layout. The
+                    // V1 solid shader draws every current shingle in one pass;
+                    // there is no SceneTarget fallback or secondary renderer.
                     if self.shingle.is_none() {
                         self.shingle = Some(render::ShinglePass::new().map_err(|code| {
                             if code == trueos::vgpu::ERR_BUSY {
@@ -906,7 +953,13 @@ impl ApplicationHandler for Hull {
                     self.shingle
                         .as_mut()
                         .unwrap()
-                        .draw_single_pink(target, size.width, size.height)?;
+                        .draw_scene(
+                            target,
+                            size.width,
+                            size.height,
+                            &self.static_scene.shingles,
+                            self.microfont_atlas.as_ref(),
+                        )?;
                     self.frame_counter
                         .produced(self.redraw_reason, size.width, size.height, true);
                     self.frame_dirty = false;

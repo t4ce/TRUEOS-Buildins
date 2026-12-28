@@ -442,6 +442,8 @@
     /* HULL_NATIVE_URL */
     /* HULL_NAVIGATION */
     /* HULL_NAVIGATOR */
+    /* HULL_WINDOW_ENVIRONMENT */
+    /* HULL_RANGE */
     if(request('timers'))Object.defineProperty(globalThis,'__hullTimerSchedule',{value:args=>request('timer',args[0],args[1],args[2]??0),configurable:true});
     /* HULL_INPUT_EVENTS */
 })();

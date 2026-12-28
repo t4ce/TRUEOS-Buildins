@@ -14,7 +14,8 @@ fn fixture(window: bool) -> Engine {
             doc,
             Rc::new(Cell::new(WindowMetrics {
                 inner_width: 1280,
-                inner_height: 720,
+                inner_height: 752,
+                ..WindowMetrics::new(0, 0)
             })),
         )
         .unwrap();

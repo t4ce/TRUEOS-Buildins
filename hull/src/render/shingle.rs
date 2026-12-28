@@ -1,17 +1,20 @@
-//! Single O1UI5 shingle placeholder mirroring the OSM retained-slab API:
-//! one-slot `SlabRing`, one opaque pink `Shingle::rect`, V1 solid shader.
+//! One static O1UI5 scene mirroring the OSM retained-slab API. The V2 shader
+//! carries solid layout shingles and premultiplied microfont atlas shingles.
 use core::mem::size_of;
 
 use o1ui5::{
-    FramePush, Handle, NO_PARENT, SHINGLE_WGSL_FNV1A64, Shingle, ShingleFloorSubmitV1, SlabRing,
-    rgba,
+    FramePushV2, Handle, NO_PARENT, SHINGLE_V2_WGSL_FNV1A64, Shingle, ShingleFloorSubmitV2,
+    SlabRing, rgba,
 };
 use trueos::ui4_winit::{Error, SceneTarget};
 use trueos::vgpu::*;
 
-const SLAB_CAPACITY: usize = 1;
+use super::MicrofontAtlas;
+use super::atlas::PAGE_BYTES;
+use super::seed::CAPACITY as SLAB_CAPACITY;
+
 const GENERATION_BYTES: usize = SlabRing::<SLAB_CAPACITY>::generation_byte_len();
-const FRAME_BYTES: usize = size_of::<FramePush>();
+const FRAME_BYTES: usize = size_of::<FramePushV2>();
 const BUFFER_BYTES: usize = GENERATION_BYTES * 2 + FRAME_BYTES;
 const FRAME_OFFSET: usize = GENERATION_BYTES * 2;
 const ROOT: Handle = Handle(0);
@@ -24,14 +27,17 @@ fn ui_error(code: i32) -> Error {
     }
 }
 
-/// OSM-style retained slab: one slot, two generations, one pink shingle.
+/// OSM-style retained slab: bounded slots, two generations, one static seed.
 pub struct ShinglePass {
     device: Device,
     queue: Queue,
     slab_buffer: Buffer,
+    atlas_buffer: Buffer,
+    atlas_generation: u64,
     ring: SlabRing<SLAB_CAPACITY>,
     width: u32,
     height: u32,
+    active: u32,
 }
 
 impl ShinglePass {
@@ -42,24 +48,35 @@ impl ShinglePass {
             BUFFER_BYTES,
             BUFFER_USAGE_MAP_READ | BUFFER_USAGE_MAP_WRITE | BUFFER_USAGE_STORAGE,
         )?;
+        let atlas_buffer = device.create_buffer(
+            PAGE_BYTES,
+            BUFFER_USAGE_MAP_WRITE | BUFFER_USAGE_STORAGE,
+        )?;
         let mut ring = SlabRing::new();
         let _ = ring.begin_write(u64::MAX);
-        let _ = ring.reserve_handle();
+        for _ in 0..SLAB_CAPACITY {
+            let _ = ring.reserve_handle();
+        }
         Ok(Self {
             device,
             queue,
             slab_buffer,
+            atlas_buffer,
+            atlas_generation: u64::MAX,
             ring,
             width: 0,
             height: 0,
+            active: 0,
         })
     }
 
-    pub fn draw_single_pink(
+    pub fn draw_scene(
         &mut self,
         target: &mut SceneTarget,
         width: u32,
         height: u32,
+        shingles: &[Shingle],
+        atlas: Option<&MicrofontAtlas>,
     ) -> Result<(), Error> {
         self.width = width;
         self.height = height;
@@ -72,18 +89,28 @@ impl ShinglePass {
         if self.ring.begin_write(retired).is_err() {
             return Err(Error::Busy);
         }
-        let _ = self.ring.write_shingle(
-            ROOT,
-            Shingle::rect(
-                0.0,
-                0.0,
-                0.0,
-                width as f32,
-                height as f32,
-                rgba(255, 0, 255, 255),
-                NO_PARENT,
-            ),
-        );
+        if shingles.is_empty() {
+            // An empty static scene is a transparent surface, not a reason to
+            // restore the old diagnostic pink frame.
+            let _ = self.ring.write_shingle(
+                ROOT,
+                Shingle::rect(
+                    0.0,
+                    0.0,
+                    0.0,
+                    width as f32,
+                    height as f32,
+                    rgba(0, 0, 0, 0),
+                    NO_PARENT,
+                ),
+            );
+            self.active = 1;
+        } else {
+            for (index, shingle) in shingles.iter().take(SLAB_CAPACITY).enumerate() {
+                let _ = self.ring.write_shingle(Handle(index as u32), *shingle);
+            }
+            self.active = shingles.len().min(SLAB_CAPACITY) as u32;
+        }
 
         let generation = self.ring.generation_index();
         if let Some((offset, bytes)) = self.ring.take_dirty_span() {
@@ -105,7 +132,20 @@ impl ShinglePass {
             }
         }
 
-        let submit = self.build_submit_v1();
+        if let Some(atlas) = atlas
+            && atlas.generation() != self.atlas_generation
+        {
+            let written = self
+                .device
+                .write_buffer(self.atlas_buffer, 0, atlas.bytes())
+                .map_err(ui_error)?;
+            if written != PAGE_BYTES {
+                return Err(Error::Unknown(ERR_IO));
+            }
+            self.atlas_generation = atlas.generation();
+        }
+
+        let submit = self.build_submit_v2();
         let written = self
             .device
             .write_buffer(self.slab_buffer, FRAME_OFFSET, submit.push.as_bytes())
@@ -121,7 +161,13 @@ impl ShinglePass {
             .map_err(ui_error)?;
         let point = self
             .device
-            .submit_ui4_shingle_floor_v1(self.queue, surface, self.slab_buffer, &submit)
+            .submit_ui4_shingle_floor_v2(
+                self.queue,
+                surface,
+                self.slab_buffer,
+                Some(self.atlas_buffer),
+                &submit,
+            )
             .map_err(ui_error)?;
         self.ring.commit_submitted(point.value);
         // Submission stages the GPU release; publish presents that release.
@@ -131,11 +177,12 @@ impl ShinglePass {
         Ok(())
     }
 
-    fn build_submit_v1(&self) -> ShingleFloorSubmitV1 {
+    fn build_submit_v2(&self) -> ShingleFloorSubmitV2 {
         let generation = self.ring.generation_index();
-        let active = self.ring.active_count();
-        ShingleFloorSubmitV1 {
-            shader_package_digest: SHINGLE_WGSL_FNV1A64,
+        let active = self.active;
+        let layout = MicrofontAtlas::layout();
+        ShingleFloorSubmitV2 {
+            shader_package_digest: SHINGLE_V2_WGSL_FNV1A64,
             slab_generation: generation as u8,
             reserved: [0; 7],
             slab_byte_offset: SlabRing::<SLAB_CAPACITY>::generation_byte_offset(generation)
@@ -143,7 +190,15 @@ impl ShinglePass {
             slab_byte_length: GENERATION_BYTES as u64,
             active_count: active,
             capacity: SLAB_CAPACITY as u32,
-            push: FramePush::ortho(self.width as f32, self.height as f32, 0.0, active),
+            atlas_byte_offset: 0,
+            atlas_byte_length: layout.total_bytes() as u64,
+            push: FramePushV2::ortho(
+                self.width as f32,
+                self.height as f32,
+                0.0,
+                active,
+                layout,
+            ),
         }
     }
 }

@@ -150,6 +150,25 @@ string/node budgets before changing the live tree. Parsed script elements and
 clones of started scripts stay inert. Node.childNodes is a cached live NodeList;
 querySelectorAll retains its static NodeList behavior.
 
+`Range` and the document's singleton `Selection` are Hull-owned state over the
+same node arena. Boundaries validate child counts and UTF-16 text offsets;
+ranges normalize reversed starts, compare in real tree order, select element
+contents, clone independently and extract text across text nodes. Selection keeps
+direction with independent anchor and focus, exposes its active range, supports
+collapse/extend/select-all/add/remove and emits `selectionchange`. UTF-16 offsets
+must land on a Unicode scalar boundary because rp5 stores only well-formed
+scalar strings; splitting a surrogate pair throws `NotSupportedError`. Geometry
+methods such as `Range.getClientRects` belong to the DOM layout bridge and are
+not fabricated here.
+
+Hull registers the UI4 frame's standing context menu with `Copy` followed by
+`Paste`. UI4 owns the popup pixels, placement, hit testing and dismissal. A
+chosen row is pumped into the active QuickJS realm and cannot use a host
+clipboard: the copied selection string lives inside that Hull VM. Paste replaces
+the selected text or inserts at its caret, updates the document mutation state,
+and emits `selectionchange`. Multi-node paste waits for general DOM Range
+replacement; copy already spans multiple text nodes.
+
 Document.createEvent supports Event/Events/HTMLEvents and CustomEvent through
 the existing Event wrappers. Returned events require initEvent/initCustomEvent
 before dispatch. Unsupported event interfaces raise NotSupportedError.
@@ -163,9 +182,16 @@ callback is reported to the console without suppressing the other callbacks.
 When Hull attaches its native window producer, `window` and `self` expose the
 existing page global, with the same `document`, console and script globals.
 `innerWidth` and `innerHeight` read the live `Viewport::extent()` also passed to
-layout. Creation and `SurfaceResized` update that state after subtracting Hull's
-chrome: the initial 1280x752 native frame yields 1280x720 content, and a 640x400
-resize yields 640x368 content. No guest callback executes during a native update.
+layout. The viewport is the complete UI4 frame: the initial 1280x752 frame yields
+1280x752, and a 640x400 resize yields 640x400. `devicePixelRatio` comes from the
+kernel's EDID-backed `ui4_scene::physical_extent` conversion against the CSS
+reference density of 96 dpi, so one display metric drives native apps, the ruler
+and the browser viewport. `matchMedia` evaluates those viewport facts, and
+`MediaQueryList` changes and `ResizeObserver` callbacks are delivered by the
+same frame update that changes `innerWidth` and `innerHeight`. A ResizeObserver
+reports the UI4 frame content box; element-specific layout boxes arrive with the
+DOM geometry bridge. No guest callback executes synchronously in Winit's resize
+handler.
 `window` keeps its identity; `self` and the inner dimensions have standard
 replaceable property behavior if page code assigns them.
 
@@ -367,10 +393,8 @@ bridge performs no pixel/DotM or CSS conversion. Keyboard text is UTF-8 validate
 malformed bytes remain available in `raw` and are marked invalid. Named-key NUL
 markers are not reported as committed text. Keyboard combo IDs are not invented.
 
-The native frame includes a fixed 32-unit chrome row above the content viewport
-(initially 1280×720 inside a 1280×752 frame). Raw input still describes the whole
-frame; the bridge does not silently subtract that row. Chrome and its favicon
-are outside HTML layout and the saved page SVG, and are not exposed to JavaScript.
+The native frame and the content viewport are the same rectangle. Raw input and
+HTML layout therefore use the same UI4 frame coordinates.
 
 Native pointer/keyboard/pan copies are authoritative. Standard translated key,
 pointer and wheel callbacks are not forwarded a second time. Focus, resize, IME
@@ -397,7 +421,7 @@ run before the following source, at most sixteen per batch. There are no
 filesystem or general-purpose network bindings. Unhandled Promise rejection tracking is
 not installed yet.
 
-The engine defaults to a 32 MiB heap and 1 MiB stack. Its optional cumulative
+The engine defaults to a 64 MiB heap and 1 MiB stack. Its optional cumulative
 allowance charges native callbacks and exception diagnostics as well as guest
 evaluation. Diagnostics get at most 1 ms and cannot renew an exhausted budget.
 

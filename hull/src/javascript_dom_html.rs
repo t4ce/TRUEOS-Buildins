@@ -92,7 +92,7 @@ mod tests {
             owners:Rc::new(RefCell::new(vec![root;count])), style_locks:Default::default(),
             timers:None,media:None,cookies:Default::default(),document:Rc::new(RefCell::new(doc)),
             window:None,current_script:Rc::new(Cell::new(None)),page_url:"https://fixture.test/".into(),
-            initial_nodes:count,mutation_bytes:0,
+            initial_nodes:count,mutation_bytes:0,selection:Default::default(),
         };
         let error=set(&mut gateway,body,&"<!--x-->".repeat(4100)).unwrap_err();
         assert_eq!(error.0,"QuotaExceededError");

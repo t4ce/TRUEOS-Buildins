@@ -142,6 +142,13 @@ for(const [name,value] of Object.entries({NONE:0,CAPTURING_PHASE:1,AT_TARGET:2,B
 }
 function dispatchDomRecord(record) {
     if(receiveMedia(record))return true;
+    if(record.kind==='__hull_viewport') {
+        applyWindowEnvironment(record);
+        return true;
+    }
+    if(record.kind==='__hull_context_action') {
+        return applyContextAction(record);
+    }
     if(record.kind==='__hull_script_event') {
         const node=wrap(record.node);
         if(node)dispatchEventAt(node,new Event(record.error?'error':'load'),true);

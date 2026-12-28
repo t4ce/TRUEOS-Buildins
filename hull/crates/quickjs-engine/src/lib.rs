@@ -46,7 +46,7 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            heap_bytes: 32 * 1024 * 1024,
+            heap_bytes: 64 * 1024 * 1024,
             stack_bytes: 1024 * 1024,
             time_slice: Duration::from_millis(125),
         }

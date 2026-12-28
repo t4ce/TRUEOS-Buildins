@@ -10,13 +10,7 @@ use std::{
 };
 
 fn content_metrics(frame_width: u32, frame_height: u32) -> WindowMetrics {
-    let mut viewport = crate::viewport::Viewport::default();
-    viewport.resize_with_origin(frame_width, frame_height, 0, 32);
-    let (inner_width, inner_height) = viewport.extent();
-    WindowMetrics {
-        inner_width,
-        inner_height,
-    }
+    WindowMetrics::new(frame_width, frame_height)
 }
 
 fn fixture() -> (Engine, SharedWindowMetrics) {
@@ -118,20 +112,20 @@ fn window_aliases_the_page_global_and_reads_live_content_dimensions() {
         if(window.document!==document)throw Error('document identity');
         window.businessState={value:42};
         if(globalThis.businessState.value!==42||self.businessState!==businessState)throw Error('global writes');
-        if(innerWidth!==1280||innerHeight!==720||window.innerHeight===752)throw Error('content viewport includes chrome');
-        for(const name of ['devicePixelRatio','outerWidth','outerHeight','screen','screenX','screenY','closed','fetch','XMLHttpRequest','setTimeout','require','process','std','os','__hullDom']) {
+        if(innerWidth!==1280||innerHeight!==752||devicePixelRatio!==1)throw Error('viewport environment');
+        if(typeof matchMedia!=='function'||typeof ResizeObserver!=='function')throw Error('window environment bridge');
+        for(const name of ['outerWidth','outerHeight','screen','screenX','screenY','closed','fetch','XMLHttpRequest','setTimeout','require','process','std','os','__hullDom']) {
             if(typeof window[name]!=='undefined')throw Error('unsupported capability exposed: '+name);
         }
         if(typeof document.hasFocus!=='undefined')throw Error('stubbed focus exposed');
         if(typeof window.addEventListener!=='function'||typeof document.addEventListener!=='function')throw Error('DOM event targets missing');
     "#,
     );
-    // Hull's resize callback supplies its actual content extent, not the full
-    // native frame: a 640x400 frame reserves the existing 32-unit chrome row.
+    // The UI4 frame and web viewport are the same rectangle.
     metrics.set(content_metrics(640, 400));
     evaluate(
         &mut engine,
-        "if(window.innerWidth!==640||self.innerHeight!==368)throw Error('stale viewport')",
+        "if(window.innerWidth!==640||self.innerHeight!==400)throw Error('stale viewport')",
     );
     metrics.set(content_metrics(0, 0));
     evaluate(
@@ -166,6 +160,53 @@ fn replaceable_properties_shadow_normally_and_window_keeps_the_original_global()
 }
 
 #[test]
+fn viewport_updates_drive_media_queries_and_resize_observers_from_one_state() {
+    let (mut engine, metrics) = fixture();
+    evaluate(
+        &mut engine,
+        r#"
+        window.observed = [];
+        window.mediaChanges = [];
+        window.observedTarget = document.documentElement;
+        window.observer = new ResizeObserver(entries => {
+            const entry = entries[0];
+            window.observed.push([entry.target === observedTarget,
+                entry.contentRect.width, entry.contentRect.height,
+                entry.devicePixelContentBoxSize[0].inlineSize,
+                entry.devicePixelContentBoxSize[0].blockSize]);
+        });
+        observer.observe(observedTarget);
+        window.mediaQuery = matchMedia('(prefers-reduced-motion: reduce)');
+        mediaQuery.addEventListener('change', event => {
+            mediaChanges.push([event.matches, devicePixelRatio]);
+        });
+        if(mediaQuery.matches || !matchMedia('(resolution: 1dppx)').matches ||
+            !matchMedia('(display-mode: browser)').matches)throw Error('initial media state');
+    "#,
+    );
+    metrics.set(WindowMetrics {
+        device_pixel_ratio: 2.0,
+        reduced_motion: true,
+        revision: 1,
+        ..WindowMetrics::new(640, 400)
+    });
+    engine
+        .dispatch_json(
+            br#"{"kind":"__hull_viewport","revision":1,"innerWidth":640,"innerHeight":400,"devicePixelRatio":2}"#,
+        )
+        .unwrap();
+    evaluate(
+        &mut engine,
+        r#"
+        if(!mediaQuery.matches || !matchMedia('(resolution: 2dppx)').matches)throw Error('media did not update');
+        if(mediaChanges.length!==1 || mediaChanges[0][0]!==true || mediaChanges[0][1]!==2)throw Error('media event');
+        if(observed.length!==1 || observed[0][0]!==true || observed[0][1]!==640 || observed[0][2]!==400 ||
+            observed[0][3]!==1280 || observed[0][4]!==800)throw Error('resize observation');
+    "#,
+    );
+}
+
+#[test]
 fn actor_uses_native_viewport_updates_without_redraw_and_resets_globals_on_navigation() {
     let mut runtime = Runtime::start().unwrap();
     let initial = content_metrics(1280, 752);
@@ -183,11 +224,11 @@ fn actor_uses_native_viewport_updates_without_redraw_and_resets_globals_on_navig
         .enumerate()
         .find_map(|(id, _)| (frozen.name(id) == "p").then_some(id))
         .unwrap();
-    assert_eq!(frozen.text_content(p), "1280x720");
+    assert_eq!(frozen.text_content(p), "1280x752");
 
     let resized = content_metrics(640, 400);
     runtime.update_viewport(resized.inner_width, resized.inner_height);
-    runtime.execute_pasted("if(window.innerWidth!==640||self.innerHeight!==368)throw Error('resize');document.querySelector('p').textContent='live only';console.log(`${innerWidth}x${innerHeight}`)".into()).unwrap();
+    runtime.execute_pasted("if(window.innerWidth!==640||self.innerHeight!==400)throw Error('resize');document.querySelector('p').textContent='live only';console.log(`${innerWidth}x${innerHeight}`)".into()).unwrap();
     let mut output = Vec::new();
     let mut reports = Vec::new();
     let waiting = std::time::Instant::now();
@@ -205,8 +246,8 @@ fn actor_uses_native_viewport_updates_without_redraw_and_resets_globals_on_navig
         }
     }
     assert_success(&reports);
-    assert_eq!(output, ["640x368"]);
-    assert_eq!(frozen.text_content(p), "1280x720");
+    assert_eq!(output, ["640x400"]);
+    assert_eq!(frozen.text_content(p), "1280x752");
     assert!(
         runtime.take_initial_document(41).is_none(),
         "resize or DOM mutation generated another render snapshot"
@@ -215,7 +256,7 @@ fn actor_uses_native_viewport_updates_without_redraw_and_resets_globals_on_navig
     begin(
         &mut runtime,
         42,
-        "<p>next</p><script>if(typeof window.firstPage!=='undefined')throw Error('old page globals');if(innerWidth!==640||innerHeight!==368)throw Error('lost current viewport')</script>",
+        "<p>next</p><script>if(typeof window.firstPage!=='undefined')throw Error('old page globals');if(innerWidth!==640||innerHeight!==400)throw Error('lost current viewport')</script>",
     );
     let (_, reports) = snapshot(&mut runtime, 42);
     assert_success(&reports);
