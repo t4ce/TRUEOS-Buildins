@@ -33,6 +33,7 @@ use crate::shellio;
 const SEEDED_BOOKMARKS: &[(&str, &str)] = &[
     ("BIOS setup", "http://192.168.178.94:8338/"),
     ("TRUEOS files", "http://192.168.178.94/"),
+    ("TRUEOS Monaco", "http://192.168.178.94:1011/"),
     ("PeerTube browse", "https://joinpeertube.org/browse-content"),
     ("Text and borders", "https://www.google.de"),
     ("Divs and panels", "http://localhost"),
