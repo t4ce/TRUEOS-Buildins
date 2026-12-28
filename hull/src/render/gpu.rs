@@ -1,3 +1,4 @@
+//! Immediate-mode native quad renderer for the legacy SceneTarget path.
 use alloc::{vec::Vec, vec};
 use super::Rect;
 use trueos::ui4_winit::{Error, SceneTarget};

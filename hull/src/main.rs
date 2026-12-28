@@ -36,8 +36,7 @@ mod javascript_dom;
 mod javascript_input;
 mod layout;
 mod links;
-#[path = "../xxx/mod.rs"]
-mod pink_quad_dbg;
+mod render;
 mod scripts;
 mod resource_url;
 mod selectors;
@@ -57,14 +56,14 @@ struct Hull {
     canvas_color: [u8; 4],
     border_quads: Vec<layout::BorderQuad>,
     button_boxes: Vec<layout::ButtonBox>,
-    borders: Option<pink_quad_dbg::BorderPass>,
-    chrome_quads: Option<(pink_quad_dbg::Quads, (u32, u32))>,
+    borders: Option<render::BorderPass>,
+    chrome_quads: Option<(render::Quads, (u32, u32))>,
     redraw_reason: &'static str,
     frame_counter: shellio::FrameCounter,
-    quads: Option<pink_quad_dbg::Quads>,
+    quads: Option<render::Quads>,
     text_runs: Vec<layout::TextRun>,
     links: links::Links,
-    rectangles: Vec<pink_quad_dbg::Rect>,
+    rectangles: Vec<render::Rect>,
     layout_extent: (u32, u32),
     viewport: viewport::Viewport,
     shift_scroll: bool,
@@ -946,7 +945,7 @@ impl ApplicationHandler for Hull {
                         )?;
                     } else if self.layout_generation == Some(self.generation) {
                         if self.quads.is_none() {
-                            self.quads = Some(pink_quad_dbg::Quads::new().map_err(|code| {
+                            self.quads = Some(render::Quads::new().map_err(|code| {
                                 if code == trueos::vgpu::ERR_BUSY {
                                     Error::Busy
                                 } else {
@@ -979,7 +978,7 @@ impl ApplicationHandler for Hull {
                         };
                         if self.borders.is_none() {
                             self.borders =
-                                Some(pink_quad_dbg::BorderPass::new().map_err(ui_error)?);
+                                Some(render::BorderPass::new().map_err(ui_error)?);
                         }
                         let borders = self.borders.as_mut().unwrap();
                         borders
@@ -1060,7 +1059,7 @@ impl ApplicationHandler for Hull {
                     };
                     if self.chrome_quads.is_none() {
                         self.chrome_quads =
-                            Some((pink_quad_dbg::Quads::new().map_err(ui_error)?, (0, 0)));
+                            Some((render::Quads::new().map_err(ui_error)?, (0, 0)));
                     }
                     let (chrome_pass, extent) = self.chrome_quads.as_mut().unwrap();
                     if *extent != (size.width, size.height) {

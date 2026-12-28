@@ -1,6 +1,11 @@
-//! Translucent layout quads. The caller supplies clipped viewport coordinates.
-use alloc::{vec::Vec};
+//! Render backend seam: the existing immediate quad pass plus the backend
+//! contract that the o1ui5 retained-scene path will implement.
+use alloc::vec::Vec;
+mod backend;
 mod gpu;
+pub use backend::{
+    BackendError, BackendFill, BackendNode, BackendRect, BackendTextRun, PaintBackend,
+};
 pub use gpu::Quads;
 pub use gpu::Quads as BorderPass;
 
