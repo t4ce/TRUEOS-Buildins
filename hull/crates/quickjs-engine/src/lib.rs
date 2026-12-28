@@ -54,7 +54,6 @@ impl Default for Limits {
 }
 
 struct InterruptState {
-    deadline: Cell<Instant>,
     started: Instant,
 }
 
@@ -201,11 +200,9 @@ pub struct ConsoleBatch {
     pub messages: Vec<ConsoleMessage>,
     pub dropped: u64,
 }
-unsafe extern "C" fn interrupt(_runtime: *mut c_void, opaque: *mut c_void) -> c_int {
-    // SAFETY: native engine lifetime is strictly contained in the lifetime of
-    // this stable Box, and the engine is owned by one !Send/!Sync local task.
-    let state = unsafe { &*opaque.cast::<InterruptState>() };
-    (Instant::now() >= state.deadline.get()) as c_int
+unsafe extern "C" fn interrupt(_runtime: *mut c_void, _opaque: *mut c_void) -> c_int {
+    // Deadline-budget interruption is disabled: page scripts run to completion.
+    0
 }
 
 unsafe extern "C" {
@@ -308,11 +305,7 @@ impl Engine {
         if limits.heap_bytes == 0 || limits.stack_bytes == 0 || limits.time_slice.is_zero() {
             return Err("QuickJS limits must be nonzero".into());
         }
-        let deadline = Instant::now()
-            .checked_add(limits.time_slice)
-            .ok_or("QuickJS time slice is too large")?;
         let mut state = Box::new(InterruptState {
-            deadline: Cell::new(deadline),
             started: Instant::now(),
         });
         // SAFETY: the Box allocation stays stable for the entire native lifetime.
@@ -394,11 +387,9 @@ impl Engine {
         self.finish_call(started, status)
     }
 
-    /// Set a shared allowance for active native engine calls, including host
-    /// callbacks and diagnostic conversion. Idle time between calls is excluded.
-    /// Only the host can set this allowance; guest sources cannot renew it.
-    pub fn set_execution_budget(&mut self, budget: Duration) {
-        self.budget_remaining.set(Some(budget));
+    /// Execution budgets are disabled: this is retained only so existing
+    /// callers keep compiling while QuickJS scripts run to completion.
+    pub fn set_execution_budget(&mut self, _budget: Duration) {
     }
 
     /// Install a pure URL resolver. Network/filesystem operations must happen
@@ -615,48 +606,16 @@ impl Engine {
         batch
     }
     fn begin_call(&self) -> Result<Instant, String> {
-        let allowance = self
-            .budget_remaining
-            .get()
-            .map_or(self.limits.time_slice, |remaining| {
-                remaining.min(self.limits.time_slice)
-            });
-        if allowance.is_zero() {
-            return Err("JavaScript execution budget exhausted".into());
-        }
-        let started = Instant::now();
-        self.interrupt.deadline.set(started + allowance);
-        Ok(started)
+        Ok(Instant::now())
     }
     fn finish_call(&self, started: Instant, status: c_int) -> Result<(), String> {
-        let result = if status < 0 {
+        if status < 0 {
             Err(self.exception(started))
         } else {
             Ok(())
-        };
-        if let Some(remaining) = self.budget_remaining.get() {
-            self.budget_remaining
-                .set(Some(remaining.saturating_sub(started.elapsed())));
-        }
-        if result.is_ok() && self.execution_budget_exhausted() {
-            Err("JavaScript execution budget exhausted".into())
-        } else {
-            result
         }
     }
-    fn exception(&self, started: Instant) -> String {
-        // Error conversion can invoke user code. Give diagnostics a separate,
-        // small cooperative allowance rather than another full evaluation slice.
-        let diagnostic = self.limits.time_slice.min(Duration::from_millis(1));
-        let diagnostic = self.budget_remaining.get().map_or(diagnostic, |remaining| {
-            diagnostic.min(remaining.saturating_sub(started.elapsed()))
-        });
-        if diagnostic.is_zero() {
-            // No guest coercion is allowed to obtain another execution slice.
-            unsafe { hull_quickjs_discard_exception(self.native.as_ptr()) };
-            return "JavaScript execution budget exhausted".into();
-        }
-        self.interrupt.deadline.set(Instant::now() + diagnostic);
+    fn exception(&self, _started: Instant) -> String {
         // SAFETY: the C adapter returns its own live, NUL-terminated error buffer.
         unsafe { CStr::from_ptr(hull_quickjs_exception(self.native.as_ptr())) }
             .to_string_lossy()

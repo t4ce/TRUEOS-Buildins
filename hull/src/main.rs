@@ -10,7 +10,7 @@ use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
 use alloc::collections::VecDeque;
 use trueos::ui4_scene::output_dimensions;
-use trueos::ui4_winit::{Damage, Error, HullTextRun, SceneTarget};
+use trueos::ui4_winit::{Damage, Error, SceneTarget};
 use trueos::{logl, netfs, vshell};
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
@@ -21,9 +21,6 @@ use winit::platform::trueos::{ActiveEventLoopExtTrueOS, WindowExtTrueOS};
 use winit::window::{Window, WindowAttributes, WindowId};
 
 mod execution;
-mod actual_bg_quad;
-mod border_geometry;
-mod buttons;
 mod chrome;
 mod console;
 mod css;
@@ -49,22 +46,11 @@ struct Hull {
     window: Option<Box<dyn Window>>,
     target: Option<SceneTarget>,
     pending_publish: bool,
-    image_frame_recovery: bool,
-    quads_dirty: bool,
-    quad_pass: actual_bg_quad::QuadPass,
-    background_quads: Vec<layout::BackgroundQuad>,
-    canvas_color: [u8; 4],
-    border_quads: Vec<layout::BorderQuad>,
-    button_boxes: Vec<layout::ButtonBox>,
-    borders: Option<render::BorderPass>,
-    chrome_quads: Option<(render::Quads, (u32, u32))>,
+    frame_dirty: bool,
     redraw_reason: &'static str,
     frame_counter: shellio::FrameCounter,
-    quads: Option<render::Quads>,
-    text_runs: Vec<layout::TextRun>,
+    shingle: Option<render::ShinglePass>,
     links: links::Links,
-    rectangles: Vec<render::Rect>,
-    layout_extent: (u32, u32),
     viewport: viewport::Viewport,
     shift_scroll: bool,
     download: Option<u32>,
@@ -219,13 +205,13 @@ impl Hull {
             let (width, height) = self.viewport.extent();
             javascript.update_viewport(width, height);
         }
-        self.quads_dirty = true;
+        self.frame_dirty = true;
         self.redraw_reason = "initial";
         window.request_redraw();
         self.window = Some(window);
         shellio::line("hull: enter an HTTPS URL to download, parse and display it");
         shellio::line(
-            "hull: scroll with wheel, arrows or Page Up/Down; Home/End; Shift+wheel pans sideways; F2 toggles actualBgQuad / pinkQuadDbg",
+            "hull: scroll with wheel, arrows or Page Up/Down; Home/End; Shift+wheel pans sideways",
         );
         Ok(())
     }
@@ -240,10 +226,6 @@ impl Hull {
                     javascript_input::discard(window.as_ref());
                 }
                 self.links = links::Links::default();
-                self.button_boxes.clear();
-                if let Some(target) = &mut self.target {
-                    let _ = target.set_button_regions(&[]);
-                }
                 self.html = None;
                 self.document = None;
                 self.css = css::Css::default();
@@ -259,7 +241,7 @@ impl Hull {
                 }
                 // A pending old frame must not publish after its assets retire.
                 self.pending_publish = false;
-                self.quads_dirty = true;
+                self.frame_dirty = true;
                 if let Some(window) = &self.window {
                     window.request_redraw();
                 }
@@ -663,7 +645,7 @@ impl ApplicationHandler for Hull {
         // Images and persistence can only begin after this navigation's initial
         // layout and text have successfully published. Neither gates navigation.
         if self.images.poll() {
-            self.quads_dirty = true;
+            self.frame_dirty = true;
             self.redraw_reason = "image";
             if let Some(window) = &self.window {
                 window.request_redraw();
@@ -692,6 +674,23 @@ impl ApplicationHandler for Hull {
                         started.elapsed().as_millis()
                     ),
                 );
+                // CSS overflow can extend beyond the SVG's declared viewBox.
+                // Measure the layout before its paint-oriented vectors move
+                // into their consumers.
+                let mut right = layout.line_extent.0 as f32;
+                let mut bottom = layout.line_extent.1 as f32;
+                for &[x, y, width, height] in &layout.line_rects {
+                    if [x, y, width, height].iter().all(|value| value.is_finite()) {
+                        right = right.max(x + width);
+                        bottom = bottom.max(y + height);
+                    }
+                }
+                for run in &layout.text_runs {
+                    right = right.max(run.x + run.advance_px);
+                    bottom = bottom.max(run.baseline_y + run.size_px * 0.25 + 1.0);
+                }
+                self.viewport
+                    .set_document(right.ceil() as u32, bottom.ceil() as u32);
                 self.images.collect(
                     self.document.as_ref().unwrap(),
                     &self.page_url,
@@ -699,35 +698,12 @@ impl ApplicationHandler for Hull {
                 );
                 self.snapshot.prepare(&self.page_url, layout.svg, self.javascript.as_ref().map_or_else(||"[]".into(), |js| js.storage_snapshot()));
                 self.layout_generation = Some(self.generation);
-                self.layout_extent = layout.line_extent;
                 self.links = links::Links::new(
                     self.document.as_ref().unwrap(),
                     layout.link_boxes,
                     &self.page_url,
                 );
-                self.text_runs = layout.text_runs;
-                self.rectangles = layout.line_rects;
-                self.background_quads = layout.background_quads;
-                self.canvas_color = layout.canvas_color;
-                self.border_quads = layout.border_quads;
-                self.button_boxes = layout.button_boxes;
-                // CSS overflow can extend beyond the SVG's declared viewBox.
-                // Keep that overflow reachable without allocating a page-sized frame.
-                let mut right = self.layout_extent.0 as f32;
-                let mut bottom = self.layout_extent.1 as f32;
-                for &[x, y, width, height] in &self.rectangles {
-                    if [x, y, width, height].iter().all(|value| value.is_finite()) {
-                        right = right.max(x + width);
-                        bottom = bottom.max(y + height);
-                    }
-                }
-                for run in &self.text_runs {
-                    right = right.max(run.x + run.advance_px);
-                    bottom = bottom.max(run.baseline_y + run.size_px * 0.25 + 1.0);
-                }
-                self.viewport
-                    .set_document(right.ceil() as u32, bottom.ceil() as u32);
-                self.quads_dirty = true;
+                self.frame_dirty = true;
                 self.redraw_reason = "layout";
                 if let Some(window) = &self.window {
                     window.request_redraw();
@@ -788,7 +764,7 @@ impl ApplicationHandler for Hull {
                 }
                 self.pending_publish = false;
                 self.links.cancel();
-                self.quads_dirty = true;
+                self.frame_dirty = true;
                 self.redraw_reason = "resize";
                 self.viewport
                     .resize_with_origin(size.width, size.height, 0, chrome::HEIGHT);
@@ -864,7 +840,7 @@ impl ApplicationHandler for Hull {
                 }
                 if self.viewport.scroll_by(dx, dy) {
                     self.links.cancel();
-                    self.quads_dirty = true;
+                    self.frame_dirty = true;
                     self.redraw_reason = "scroll";
                     if let Some(window) = &self.window {
                         window.request_redraw();
@@ -884,14 +860,6 @@ impl ApplicationHandler for Hull {
                         if !self.page_url.is_empty() { self.start_page(self.page_url.clone()); }
                         false
                     }
-                    Key::Named(NamedKey::F2) => {
-                        if event.repeat {
-                            return;
-                        }
-                        self.quad_pass.toggle();
-                        shellio::linef(format_args!("hull: quad pass {}", self.quad_pass.name()));
-                        true
-                    }
                     Key::Named(NamedKey::ArrowUp) => self.viewport.scroll_by(0.0, -48.0),
                     Key::Named(NamedKey::ArrowDown) => self.viewport.scroll_by(0.0, 48.0),
                     Key::Named(NamedKey::ArrowLeft) => self.viewport.scroll_by(-48.0, 0.0),
@@ -904,12 +872,8 @@ impl ApplicationHandler for Hull {
                 };
                 if changed {
                     self.links.cancel();
-                    self.quads_dirty = true;
-                    self.redraw_reason = if matches!(event.logical_key, Key::Named(NamedKey::F2)) {
-                        "quad-pass"
-                    } else {
-                        "scroll"
-                    };
+                    self.frame_dirty = true;
+                    self.redraw_reason = "scroll";
                     if let Some(window) = &self.window {
                         window.request_redraw();
                     }
@@ -921,235 +885,44 @@ impl ApplicationHandler for Hull {
                 let target = self.target.as_mut().unwrap();
                 // Moving the retained UI4 frame is compositor work. A generic
                 // redraw notification does not invalidate our content.
-                if !self.quads_dirty && !self.pending_publish {
+                if !self.frame_dirty && !self.pending_publish {
                     return Ok(());
                 }
-                if !self.pending_publish && self.quads_dirty {
+                if !self.pending_publish && self.frame_dirty {
                     self.frame_counter.attempt();
                     let size = window.surface_size();
-                    let visible_rectangles: Vec<_> = self
-                        .rectangles
-                        .iter()
-                        .filter_map(|&rect| self.viewport.clip_rect(rect))
-                        .collect();
-                    if self.image_frame_recovery {
-                        images::recover_frame(target)?;
-                    } else if self.layout_generation == Some(self.generation)
-                        && self.quad_pass == actual_bg_quad::QuadPass::ActualBgQuad
-                    {
-                        actual_bg_quad::draw(
-                            &self.background_quads,
-                            self.canvas_color,
-                            &self.viewport,
-                            target,
-                        )?;
-                    } else if self.layout_generation == Some(self.generation) {
-                        if self.quads.is_none() {
-                            self.quads = Some(render::Quads::new().map_err(|code| {
-                                if code == trueos::vgpu::ERR_BUSY {
-                                    Error::Busy
-                                } else {
-                                    Error::Unknown(code)
-                                }
-                            })?);
-                        }
-                        let quads = self.quads.as_mut().unwrap();
-                        quads
-                            .set_layout(size.width, size.height, &visible_rectangles)
-                            .map_err(|code| {
-                                if code == trueos::vgpu::ERR_BUSY {
-                                    Error::Busy
-                                } else {
-                                    Error::Unknown(code)
-                                }
-                            })?;
-                        quads.draw(target)?;
-                    } else {
-                        target.begin(u32::MAX)?;
-                    }
-                    if !self.image_frame_recovery && self.layout_generation == Some(self.generation)
-                    {
-                        let ui_error = |code| {
+                    // Single opaque pink O1UI5 shingle: one retained
+                    // 2-triangle primitive through the shingle-floor grant.
+                    // No SceneTarget text, border, image or chrome passes.
+                    if self.shingle.is_none() {
+                        self.shingle = Some(render::ShinglePass::new().map_err(|code| {
                             if code == trueos::vgpu::ERR_BUSY {
                                 Error::Busy
                             } else {
                                 Error::Unknown(code)
                             }
-                        };
-                        if self.borders.is_none() {
-                            self.borders =
-                                Some(render::BorderPass::new().map_err(ui_error)?);
-                        }
-                        let borders = self.borders.as_mut().unwrap();
-                        borders
-                            .set_borders(&self.border_quads, &self.viewport)
-                            .map_err(ui_error)?;
-                        borders.draw_borders(target)?;
+                        })?);
                     }
-                    if !self.image_frame_recovery && self.images.draw(&self.viewport, target) {
-                        // The failed scene may have canceled its lease. Do not
-                        // submit text or publish until recovery checks it again.
-                        self.image_frame_recovery = true;
-                        self.quads_dirty = true;
-                        return Err(Error::Busy);
-                    }
-                    if self.layout_generation == Some(self.generation) && !self.text_runs.is_empty()
-                    {
-                        // Document pixels remain document pixels. Cull and trim
-                        // offscreen runs before transport or font preparation.
-                        let runs: Vec<_> = self
-                            .text_runs
-                            .iter()
-                            .filter_map(|run| {
-                                if run.color[3] == 0 {
-                                    return None;
-                                }
-                                let visible = self.viewport.text_slice(
-                                    &run.text,
-                                    run.x,
-                                    run.baseline_y,
-                                    run.size_px,
-                                    run.advance_px,
-                                )?;
-                                Some(HullTextRun {
-                                    text: visible.text,
-                                    x: visible.x,
-                                    baseline_y: visible.baseline_y,
-                                    size_px: visible.size_px,
-                                    advance_px: visible.advance_px,
-                                    rgba: u32::from_le_bytes(run.color),
-                                })
-                            })
-                            .collect();
-                        match target.draw_hull_text_runs(&runs) {
-                            Err(Error::InvalidState) if self.image_frame_recovery => {
-                                return Err(Error::Busy);
-                            }
-                            result => result?,
-                        }
-                        let (x, y) = self.viewport.offset();
-                        let (doc_width, doc_height) = self.viewport.document_extent();
-                        let (viewport_width, viewport_height) = self.viewport.extent();
-                        shellio::linef(format_args!(
-                            "hull: viewport={}x{} document={}x{} scroll={},{} rects={}/{} text_runs={}/{} glyphs={} scale=1",
-                            viewport_width,
-                            viewport_height,
-                            doc_width,
-                            doc_height,
-                            x,
-                            y,
-                            visible_rectangles.len(),
-                            self.rectangles.len(),
-                            runs.len(),
-                            self.text_runs.len(),
-                            runs.iter()
-                                .map(|run| run.text.chars().count())
-                                .sum::<usize>(),
-                        ));
-                    }
-                    // Native LOAD_COLOR triangles accept the CPU-authored page
-                    // text lease. Their release then authorizes a favicon sprite
-                    // overlay; issuing sprites directly after text is invalid.
-                    let ui_error = |code| {
-                        if code == trueos::vgpu::ERR_BUSY {
-                            Error::Busy
-                        } else {
-                            Error::Unknown(code)
-                        }
-                    };
-                    if self.chrome_quads.is_none() {
-                        self.chrome_quads =
-                            Some((render::Quads::new().map_err(ui_error)?, (0, 0)));
-                    }
-                    let (chrome_pass, extent) = self.chrome_quads.as_mut().unwrap();
-                    if *extent != (size.width, size.height) {
-                        chrome_pass
-                            .set_colored_rectangles(
-                                size.width,
-                                size.height,
-                                &chrome::rectangles(size.width, size.height),
-                            )
-                            .map_err(ui_error)?;
-                        *extent = (size.width, size.height);
-                    }
-                    if let Err(error) = chrome_pass.draw_overlay(target) {
-                        if error == Error::Busy {
-                            self.image_frame_recovery = true;
-                        }
-                        return Err(error);
-                    }
-                    let icon = self.images.favicon(self.image_frame_recovery).and_then(|icon| {
-                        chrome::icon_quad(
-                            size.width,
-                            size.height,
-                            icon.sprite_id,
-                            icon.width,
-                            icon.height,
-                        )
-                    });
-                    if let Some(icon) = icon {
-                        if let Err(error) = target.draw_sprite_quads(&[icon]) {
-                            self.images.favicon_draw_failed(error);
-                            self.image_frame_recovery = true;
-                            logl::log(
-                                logl::level::ERROR,
-                                format_args!("hull: favicon paint failed: {error:?}"),
-                            );
-                            return Err(Error::Busy);
-                        }
-                    } else {
-                        let letter = chrome::domain_letter(&self.page_url);
-                        if let Some(run) = chrome::letter_run(size.width, size.height, &letter) {
-                            target.draw_hull_text_runs(&[run])?;
-                        }
-                    }
+                    self.shingle
+                        .as_mut()
+                        .unwrap()
+                        .draw_single_pink(target, size.width, size.height)?;
                     self.frame_counter
                         .produced(self.redraw_reason, size.width, size.height, true);
-                    self.quads_dirty = false;
+                    self.frame_dirty = false;
                     self.pending_publish = true;
                 }
                 window.pre_present_notify();
                 let size = window.surface_size();
                 self.frame_counter.publishing();
-                match target.publish(Damage::full(size.width, size.height)) {
-                    Err(Error::InvalidState) if self.image_frame_recovery => {
-                        self.pending_publish = false;
-                        self.quads_dirty = true;
-                        return Err(Error::Busy);
-                    }
-                    result => result?,
-                }
-                // Update hit regions only with the published geometry, never
-                // on cursor movement. A partial scroll clip retains real edges.
-                let regions = buttons::regions(&self.button_boxes, &self.viewport);
-                if let Err(error) = target.set_button_regions(&regions) {
-                    logl::log(
-                        logl::level::ERROR,
-                        format_args!("hull: button outlines: {error:?}"),
-                    );
-                }
-                let regions = self.links.hover_regions(&self.viewport);
-                if let Err(error) = target.set_hover_regions(&regions) {
-                    logl::log(
-                        logl::level::ERROR,
-                        format_args!("hull: link outlines: {error:?}"),
-                    );
-                }
+                target.publish(Damage::full(size.width, size.height))?;
                 self.frame_counter.published();
                 self.pending_publish = false;
-                if self.image_frame_recovery {
-                    // Recovery first publishes a safe text frame. Repaint the
-                    // full page next so an icon failure cannot leave CSS and
-                    // page images absent until the next scroll or resize.
-                    self.quads_dirty = true;
-                    self.redraw_reason = "recovery";
-                }
-                self.image_frame_recovery = false;
                 if self.layout_generation == Some(self.generation) {
                     self.published_generation = Some(self.generation);
                     self.images.published();
                 }
-                if self.quads_dirty {
+                if self.frame_dirty {
                     window.request_redraw();
                 }
                 Ok(())

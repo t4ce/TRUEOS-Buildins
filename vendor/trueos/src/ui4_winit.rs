@@ -162,6 +162,12 @@ impl SceneTarget {
     pub fn begin_gpu_frame(&mut self) -> Result<(), Error> {
         self.surface.begin_gpu_frame()
     }
+    /// Wait for the kernel's visual cadence deadline and acquire the next
+    /// GPU-only back buffer. Pair this with O1UI5 shingle-floor submissions,
+    /// which require the visual frame lease rather than the sprite lease.
+    pub fn begin_visual_gpu_frame(&mut self) -> Result<(), Error> {
+        self.surface.begin_visual_gpu_frame()
+    }
     /// Acquire and clear a foreground repaint region or background content viewport.
     /// See [`Frame::begin_gpu_frame_region`] for buffer coherence requirements.
     pub fn begin_gpu_frame_region(&mut self, damage: Damage) -> Result<(), Error> {

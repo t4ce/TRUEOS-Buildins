@@ -43,6 +43,7 @@ LOCAL_DEPENDENCY_SOURCES = {
     "infer": ("kernel", "vendor/infer/Cargo.toml"),
     "sunset": ("kernel", "vendor/sunset/Cargo.toml"),
     "trueos-io": ("kernel", "crates/trueos-io/Cargo.toml"),
+    "o1ui5": ("kernel", "crates/o1ui5/Cargo.toml"),
     "trueos-path": ("kernel", "crates/trueos-path/Cargo.toml"),
     "trueos-runtime": ("kernel", "crates/trueos-runtime/Cargo.toml"),
     "trueos-appbundle": ("blueprints", "crates/trueos-appbundle/Cargo.toml"),

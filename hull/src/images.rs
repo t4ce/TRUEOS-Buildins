@@ -11,14 +11,13 @@ use trueos::ui4_scene::{
     HULL_IMAGE_FAILED, HULL_IMAGE_READY, hull_image_release, hull_image_request, hull_image_reset,
     hull_image_status,
 };
-use trueos::ui4_winit::{Error, SceneTarget, SpriteCorner, SpriteQuad};
+use trueos::ui4_winit::Error;
 use url::Url;
 
-use super::{favicon, layout::ImageBox, viewport::Viewport};
+use super::{favicon, layout::ImageBox};
 
 const MAX_ASSETS: usize = 42;
 const POLLS_PER_TICK: usize = 2;
-const MAX_VISIBLE_BOXES: usize = 2048;
 // Only repeated admission failure is aged out here. Accepted tickets can wait
 // behind 42 jobs on two fetch workers (or the kernel's one-worker fallback),
 // which can legitimately exceed 90 seconds. Kernel stages and navigation own
@@ -36,7 +35,6 @@ pub(super) struct Images {
     cursor: usize,
     published: bool,
     reset_pending: bool,
-    paint_disabled: bool,
     favicon_enabled: bool,
     favicon_disabled: bool,
     favicon_candidates: VecDeque<String>,
@@ -399,61 +397,6 @@ impl Images {
         changed
     }
 
-    /// One sprite submission overlays the native diagnostic boxes before text.
-    /// Its ordered commands preserve image alpha and overlapping paint order.
-    pub fn draw(&mut self, viewport: &Viewport, target: &mut SceneTarget) -> bool {
-        if !self.published || self.paint_disabled {
-            return false;
-        }
-        let mut quads = Vec::new();
-        for &(image, asset) in &self.boxes {
-            let Some((rect, uv)) = viewport.clip_image(image.rect) else {
-                continue;
-            };
-            let sprite = asset.and_then(|index| self.assets[index].sprite);
-            quads.push(quad(
-                sprite.unwrap_or(0),
-                rect,
-                uv,
-                if sprite.is_some() {
-                    u32::MAX
-                } else {
-                    u32::from_le_bytes([232, 235, 239, 255])
-                },
-            ));
-            if quads.len() == MAX_VISIBLE_BOXES {
-                break;
-            }
-        }
-        if quads.is_empty() {
-            return false;
-        }
-        match target.draw_sprite_quads(&quads) {
-            Ok(()) => false,
-            // Busy can cancel the write lease, but the kernel still owns and
-            // fences every retained source. Recover a frame and retry these
-            // same sprites after publication instead of losing all images
-            // until the next navigation.
-            Err(Error::Busy) => true,
-            Err(error) => {
-                // A permanent draw error leaves the placeholders and lets Hull
-                // recover a text frame.
-                self.paint_disabled = true;
-                let page_assets: HashSet<_> =
-                    self.boxes.iter().filter_map(|(_, index)| *index).collect();
-                for (index, asset) in self.assets.iter_mut().enumerate() {
-                    if page_assets.contains(&index) && Some(index) != self.favicon_asset {
-                        asset.finished = true;
-                        asset.sprite = None;
-                        release_ticket(target.render_target(), asset);
-                    }
-                }
-                report(format_args!("sprite draw failed: {error:?}"));
-                true
-            }
-        }
-    }
-
     fn release(&mut self) {
         if let Some(window) = self.window {
             for asset in &mut self.assets {
@@ -468,16 +411,6 @@ impl Images {
 impl Drop for Images {
     fn drop(&mut self) {
         self.release();
-    }
-}
-
-/// Recover either a canceled lease or the still-owned lease left by a rejected
-/// draw. Busy preserves quarantine; only the following text/publication checks
-/// decide whether an existing lease's GPU work has retired.
-pub(super) fn recover_frame(target: &mut SceneTarget) -> Result<(), Error> {
-    match target.begin(u32::MAX) {
-        Ok(()) | Err(Error::InvalidState) => Ok(()),
-        Err(error) => Err(error),
     }
 }
 
@@ -569,38 +502,6 @@ fn attribute<'a>(attrs: &'a [rp5::Attribute], name: &str) -> Option<&'a str> {
         .iter()
         .find(|attr| attr.namespace.is_none() && attr.name == name)
         .map(|attr| attr.value.as_str())
-}
-
-fn quad(
-    sprite_id: u32,
-    [x, y, width, height]: [f32; 4],
-    [u0, v0, u1, v1]: [f32; 4],
-    color_rgba: u32,
-) -> SpriteQuad {
-    SpriteQuad {
-        sprite_id,
-        c0: SpriteCorner { x, y, u: u0, v: v0 },
-        c1: SpriteCorner {
-            x: x + width,
-            y,
-            u: u1,
-            v: v0,
-        },
-        c2: SpriteCorner {
-            x: x + width,
-            y: y + height,
-            u: u1,
-            v: v1,
-        },
-        c3: SpriteCorner {
-            x,
-            y: y + height,
-            u: u0,
-            v: v1,
-        },
-        color_rgba,
-        source_over: true,
-    }
 }
 
 fn report(message: core::fmt::Arguments<'_>) {
@@ -1117,11 +1018,6 @@ mod tests {
         for _ in 0..5 {
             assert!(!images.poll());
         }
-        let mut viewport = Viewport::default();
-        viewport.resize(1280, 720);
-        let mut target = SceneTarget::default();
-        assert!(!images.draw(&viewport, &mut target));
-        assert_eq!(target.sprite_calls, 0);
         SERVICE.with(|service| assert!(service.borrow().requests.is_empty()));
         images.published();
         images.poll();
@@ -1157,106 +1053,4 @@ mod tests {
         });
     }
 
-    #[test]
-    fn stale_or_failed_status_releases_handle_and_draw_error_keeps_placeholder() {
-        let mut images = collect("<img src='a.png'>");
-        images.published();
-        images.poll();
-        SERVICE.with(|service| {
-            let mut service = service.borrow_mut();
-            let info = service.live.get_mut(&1).unwrap();
-            info.state = HULL_IMAGE_READY;
-            info.sprite_id = 42;
-        });
-        assert!(images.poll());
-        let mut viewport = Viewport::default();
-        viewport.resize(100, 100);
-        viewport.set_document(500, 500);
-        viewport.scroll_by(75.0, 25.0);
-        let mut target = SceneTarget::default();
-        images.draw(&viewport, &mut target);
-        assert_eq!(target.draws.len(), 1); // Ready alpha samples the page, not a placeholder underneath.
-        let quad = target.draws[0];
-        assert_eq!(quad.sprite_id, 42);
-        assert!((quad.c0.u - 0.25).abs() < 1e-6 && (quad.c0.v - 1.0 / 6.0).abs() < 1e-6);
-        target.draws.clear();
-        target.fail_sprite = Some(42);
-        assert!(images.draw(&viewport, &mut target));
-        assert!(!images.draw(&viewport, &mut target));
-        assert!(target.draws.is_empty());
-        assert!(images.paint_disabled);
-        assert!(images.assets[0].sprite.is_none());
-        SERVICE.with(|service| assert!(service.borrow().live.is_empty()));
-
-        let mut stale = collect("<img src='stale.png'>");
-        stale.published();
-        stale.poll();
-        SERVICE.with(|service| service.borrow_mut().live.get_mut(&1).unwrap().generation = 8);
-        assert!(!stale.poll());
-        assert!(stale.assets[0].sprite.is_none());
-        SERVICE.with(|service| assert!(service.borrow().live.is_empty()));
-    }
-
-    #[test]
-    fn image_busy_preserves_sources_and_recovers_retained_or_canceled_leases() {
-        for cancel in [false, true] {
-            let mut images = collect("<img src='a.png'><img src='pending.png'>");
-            images.published();
-            images.poll();
-            images.poll();
-            SERVICE.with(|service| {
-                let mut service = service.borrow_mut();
-                let ready = service.live.get_mut(&1).unwrap();
-                ready.state = HULL_IMAGE_READY;
-                ready.sprite_id = 42;
-            });
-            assert!(images.poll());
-            assert_eq!(images.assets[0].sprite, Some(42));
-            let mut viewport = Viewport::default();
-            viewport.resize(800, 600);
-            let mut target = SceneTarget {
-                lease: true,
-                cancel_on_sprite_error: cancel,
-                draw_error: Some(Error::Busy),
-                ..Default::default()
-            };
-            assert!(images.draw(&viewport, &mut target));
-            assert!(!images.paint_disabled);
-            assert_eq!(images.assets[0].sprite, Some(42));
-            assert!(!images.assets[1].finished);
-            SERVICE.with(|service| {
-                let service = service.borrow();
-                assert_eq!(service.live.len(), 2);
-                assert!(service.released.is_empty());
-            });
-            assert_eq!(target.lease, !cancel);
-            assert_eq!(recover_frame(&mut target), Ok(()));
-            assert_eq!(target.text_probe(), Ok(()));
-            // The next full-page repaint uses the original sprite and pending
-            // ticket without another fetch or navigation.
-            target.draw_error = None;
-            assert!(!images.draw(&viewport, &mut target));
-            assert_eq!(target.sprite_calls, 2);
-            assert!(target.draws.iter().any(|quad| quad.sprite_id == 42));
-            SERVICE.with(|service| assert_eq!(service.borrow().requests.len(), 2));
-        }
-    }
-
-    #[test]
-    fn recovery_never_releases_quarantine_or_treats_unretired_text_as_ready() {
-        let mut target = SceneTarget {
-            quarantined: true,
-            ..Default::default()
-        };
-        assert_eq!(recover_frame(&mut target), Err(Error::Busy));
-        assert!(!target.lease);
-        target.quarantined = false;
-        target.lease = true;
-        target.unretired = true;
-        assert_eq!(recover_frame(&mut target), Ok(()));
-        assert_eq!(target.text_probe(), Err(Error::InvalidState));
-        assert!(target.lease);
-        target.unretired = false;
-        assert_eq!(target.text_probe(), Ok(()));
-    }
 }
