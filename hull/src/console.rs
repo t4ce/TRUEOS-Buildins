@@ -27,21 +27,10 @@ use trueos::vshell::{self, TerminalLease, TerminalParkingTicket, TerminalReentry
 
 use crate::shellio;
 
-/// Bookmarks seeded at build time from `/home/t4ce/Repositories/TRUEOS/startup.json`
-/// (`solara.bookmarks`). Kept inline because `tools/build.py` stages `hull` into
-/// an isolated build directory where relative paths outside the crate do not exist.
-const SEEDED_BOOKMARKS: &[(&str, &str)] = &[
-    ("BIOS setup", "http://192.168.178.94:8338/"),
-    ("TRUEOS files", "http://192.168.178.94/"),
-    ("TRUEOS Monaco", "http://192.168.178.94:1011/"),
-    ("PeerTube browse", "https://joinpeertube.org/browse-content"),
-    ("Text and borders", "https://www.google.de"),
-    ("Divs and panels", "http://localhost"),
-    ("Flow and forms", "https://example.de/"),
-    ("Example domain", "https://example.com/"),
-    ("First website", "http://info.cern.ch/hypertext/WWW/TheProject.html"),
-    ("PeerTube home", "https://joinpeertube.org/"),
-];
+/// Favourites embedded from the crate-local `fav.json`. Keeping this file in
+/// the Hull crate removes the duplicate copy that used to live in the kernel
+/// startup manifest.
+const EMBEDDED_FAVOURITES: &[u8] = include_bytes!("../fav.json");
 
 const TAB_LABELS: [&str; 3] = ["1 Nav", "2 Scripts", "3 Logs"];
 
@@ -396,14 +385,34 @@ pub(super) struct Console {
     dirty: bool,
 }
 
-fn seed_bookmarks() -> Vec<Bookmark> {
-    SEEDED_BOOKMARKS
-        .iter()
-        .map(|&(label, url)| Bookmark {
+fn parse_favourites(bytes: &[u8]) -> Vec<Bookmark> {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return Vec::new();
+    };
+    let Some(entries) = value.as_array() else {
+        return Vec::new();
+    };
+    let mut bookmarks = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let (Some(label), Some(url)) = (
+            entry.get("label").and_then(|value| value.as_str()),
+            entry.get("url").and_then(|value| value.as_str()),
+        ) else {
+            continue;
+        };
+        if label.is_empty() || url.is_empty() {
+            continue;
+        }
+        bookmarks.push(Bookmark {
             label: label.to_owned(),
             url: url.to_owned(),
-        })
-        .collect()
+        });
+    }
+    bookmarks
+}
+
+fn seed_bookmarks() -> Vec<Bookmark> {
+    parse_favourites(EMBEDDED_FAVOURITES)
 }
 
 fn resolve_nav_url(raw_input: &str, scheme: Scheme) -> String {
@@ -1295,7 +1304,7 @@ impl Console {
                 out,
                 MoveTo(2, fav_y + 1),
                 SetForegroundColor(Color::DarkGrey),
-                Print(clip("No favourites seeded from startup.json", inner_w.saturating_sub(1))),
+                Print(clip("No favourites seeded from fav.json", inner_w.saturating_sub(1))),
                 ResetColor
             )?;
             return Ok(());
@@ -1996,10 +2005,11 @@ mod tests {
     }
 
     #[test]
-    fn seeds_bookmarks_from_startup_json() {
+    fn seeds_bookmarks_from_embedded_fav_json() {
         let bookmarks = seed_bookmarks();
-        assert_eq!(bookmarks.len(), SEEDED_BOOKMARKS.len());
+        assert!(!bookmarks.is_empty());
         assert!(bookmarks.iter().any(|b| b.url == "https://example.com/"));
+        assert!(bookmarks.iter().any(|b| b.url == "http://192.168.178.94:1011/"));
         assert!(bookmarks.iter().all(|b| !b.label.is_empty() && !b.url.is_empty()));
     }
 
