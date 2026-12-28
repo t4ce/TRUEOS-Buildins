@@ -1,13 +1,40 @@
 //! Public pages use HTTPS; local IDE preview Blueprints use loopback HTTP.
 use alloc::{string::{String, ToString}};
+
+fn is_private_or_loopback_host(host: &str) -> bool {
+    if host.eq_ignore_ascii_case("localhost") || host == "[::1]" || host == "::1" {
+        return true;
+    }
+    let mut octets = host.split('.');
+    let Some(a) = octets.next().and_then(|part| part.parse::<u8>().ok()) else {
+        return false;
+    };
+    let Some(b) = octets.next().and_then(|part| part.parse::<u8>().ok()) else {
+        return false;
+    };
+    let Some(c) = octets.next().and_then(|part| part.parse::<u8>().ok()) else {
+        return false;
+    };
+    let Some(d) = octets.next().and_then(|part| part.parse::<u8>().ok()) else {
+        return false;
+    };
+    if octets.next().is_some() {
+        return false;
+    }
+    matches!(
+        [a, b, c, d],
+        [127, _, _, _] | [10, _, _, _] | [192, 168, _, _]
+    ) || (a == 172 && (16..=31).contains(&b))
+}
+
 pub(crate) fn allowed(url: &url::Url) -> bool {
     url.username().is_empty()
         && url.password().is_none()
         && url.host_str().is_some()
         && (url.scheme() == "https"
             || (url.scheme() == "http"
-                && url.host_str() == Some("127.0.0.1")
-                && url.port().is_some_and(|port| port != 0)))
+                && url.port().is_some_and(|port| port != 0)
+                && is_private_or_loopback_host(url.host_str().unwrap_or(""))))
 }
 
 /// The document base comes from the response that supplied its bytes. Reject
@@ -35,13 +62,20 @@ mod tests {
 
     #[test]
     fn preview_is_loopback_only_and_requires_an_explicit_port() {
-        for u in ["https://example.com/a", "http://127.0.0.1:49180/index.html"] {
+        for u in [
+            "https://example.com/a",
+            "http://127.0.0.1:49180/index.html",
+            "http://192.168.178.94:1011/",
+            "http://localhost:1011/",
+        ] {
             assert!(super::allowed(&url::Url::parse(u).unwrap()));
         }
         for u in [
             "http://example.com:49180/",
             "http://127.0.0.1/",
             "http://127.0.0.1:0/",
+            "http://192.168.178.94/",
+            "http://localhost/",
             "file:///tmp/index.html",
             "https://user@example.com/",
         ] {

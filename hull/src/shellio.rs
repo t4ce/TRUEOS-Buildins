@@ -180,12 +180,12 @@ pub(super) fn page_url(line: &str) -> Result<String, &'static str> {
         return Err("URL is too long");
     }
     if line.chars().any(char::is_whitespace) {
-        return Err("enter one HTTPS or loopback preview URL per line");
+        return Err("enter one HTTPS, loopback, or private-LAN preview URL per line");
     }
     let mut url = url::Url::parse(line)
-        .map_err(|_| "enter an HTTPS or loopback preview URL")?;
+        .map_err(|_| "enter an HTTPS, loopback, or private-LAN preview URL")?;
     if !crate::resource_url::allowed(&url) {
-        return Err("enter an HTTPS or loopback preview URL");
+        return Err("enter an HTTPS, loopback, or private-LAN preview URL");
     }
     url.set_fragment(None);
     Ok(url.to_string())
