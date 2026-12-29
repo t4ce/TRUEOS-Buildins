@@ -62,6 +62,14 @@ pub(super) struct FaviconSprite {
     pub height: u32,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SceneImage {
+    pub window: u32,
+    pub ticket: u32,
+    pub rect: [f32; 4],
+    pub size: (u32, u32),
+}
+
 impl Asset {
     fn new(url: String, size: (u32, u32)) -> Self {
         Self {
@@ -215,19 +223,19 @@ impl Images {
     pub fn collect(&mut self, document: &rp5::Document, page_url: &str, boxes: Vec<ImageBox>) {
         self.configure_cache(page_url);
         let base = document_base(document, page_url);
-        let mut admitted: HashMap<String, usize> = self
-            .boxes
+        let previous = core::mem::take(&mut self.boxes);
+        let mut admitted: HashMap<String, usize> = previous
             .iter()
             .filter_map(|(_, index)| index.map(|index| (self.assets[index].url.clone(), index)))
             .collect();
         let limit = MAX_ASSETS - usize::from(self.favicon_enabled);
         for image in boxes {
-            let url = base.as_ref().and_then(|base| {
+            let url = (|| {
                 let (_, rp5::Namespace::Html, attrs) = document.element(image.node)? else {
                     return None;
                 };
-                image_source(attrs, base)
-            });
+                image_source(attrs, base.as_ref())
+            })();
             let size = request_size(image.rect);
             let asset = url.and_then(|url| {
                 if let Some(&index) = admitted.get(&url) {
@@ -258,6 +266,27 @@ impl Images {
             }
             self.boxes.push((image, asset));
         }
+    }
+
+    pub fn scene_images(&self) -> Vec<SceneImage> {
+        if !self.published {
+            return Vec::new();
+        }
+        self.boxes
+            .iter()
+            .filter_map(|(image, asset)| {
+                let asset = &self.assets[(*asset)?];
+                let ticket = asset.sprite?;
+                (asset.decoded_size.0 != 0 && asset.decoded_size.1 != 0).then_some(
+                    SceneImage {
+                        window: self.window?,
+                        ticket,
+                        rect: image.rect,
+                        size: asset.decoded_size,
+                    },
+                )
+            })
+            .collect()
     }
 
     /// Only a successful publication of this navigation's layout opens admission.
@@ -456,7 +485,7 @@ fn document_base(document: &rp5::Document, page_url: &str) -> Option<Url> {
 /// legacy data-original, then ordinary src. Validate each independently so an
 /// unsafe/invalid lazy value cannot hide a usable ordinary HTTPS source. This
 /// selects a reference only: no script runs and the frozen box is untouched.
-fn image_source(attrs: &[rp5::Attribute], base: &Url) -> Option<String> {
+fn image_source(attrs: &[rp5::Attribute], base: Option<&Url>) -> Option<String> {
     for name in ["data-src", "data-original", "src"] {
         let Some(raw) = attribute(attrs, name) else {
             continue;
@@ -465,7 +494,10 @@ fn image_source(attrs: &[rp5::Attribute], base: &Url) -> Option<String> {
         if raw.is_empty() || raw.len() > 4096 {
             continue;
         }
-        let Ok(mut url) = base.join(raw) else {
+        if matches!(raw, "kernel:bgrt" | "kernel:intel-graphics" | "kernel:logo") {
+            return Some(raw.to_owned());
+        }
+        let Ok(mut url) = base?.join(raw) else {
             continue;
         };
         if !crate::resource_url::allowed(&url) {

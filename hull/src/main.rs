@@ -67,7 +67,7 @@ struct Hull {
     frame_counter: shellio::FrameCounter,
     shingle: Option<render::ShinglePass>,
     static_scene: render::StaticScene,
-    microfont_atlas: Option<render::MicrofontAtlas>,
+    render_atlas: Option<render::RenderAtlas>,
     atlas_request: Option<render::AtlasRequest>,
     links: links::Links,
     viewport: viewport::Viewport,
@@ -513,12 +513,12 @@ impl ApplicationHandler for Hull {
             self.atlas_request = None;
             match result {
                 Ok(atlas) => {
-                    self.microfont_atlas = Some(atlas);
+                    self.render_atlas = Some(atlas);
                     self.layout_attempted = false;
                 }
                 Err(error) => logl::log(
                     logl::level::WARN,
-                    format_args!("hull: microfont atlas: {error}"),
+                    format_args!("hull: render atlas: {error}"),
                 ),
             }
         }
@@ -689,7 +689,9 @@ impl ApplicationHandler for Hull {
         self.css.poll_downloads();
         // Images and persistence can only begin after this navigation's initial
         // layout and text have successfully published. Neither gates navigation.
-        let _ = self.images.poll();
+        if self.images.poll() {
+            self.layout_attempted = false;
+        }
         if self.published_generation == Some(self.generation) {
             self.snapshot.poll();
         }
@@ -730,19 +732,41 @@ impl ApplicationHandler for Hull {
                 }
                 self.viewport
                     .set_document(right.ceil() as u32, bottom.ceil() as u32);
-                let needs_atlas = self.microfont_atlas.as_ref()
-                    .is_none_or(|atlas| !atlas.covers_runs(&layout.text_runs));
+                self.images.collect(
+                    self.document.as_ref().unwrap(),
+                    &self.page_url,
+                    layout.image_boxes.clone(),
+                );
+                let scene_images = self.images.scene_images();
+                let image_sources: Vec<_> = scene_images
+                    .iter()
+                    .map(|image| render::ImageSource {
+                        window: image.window,
+                        ticket: image.ticket,
+                        width: image.size.0,
+                        height: image.size.1,
+                    })
+                    .collect();
+                let needs_atlas = self.render_atlas.as_ref()
+                    .is_none_or(|atlas| {
+                        !atlas.covers_runs(&layout.text_runs)
+                            || !atlas.covers_images(&image_sources)
+                    });
                 if needs_atlas && self.atlas_request.is_none() {
-                    match render::MicrofontAtlas::request(&layout.text_runs) {
+                    match render::RenderAtlas::request(&layout.text_runs, &image_sources) {
                         Ok(request) => self.atlas_request = Some(request),
                         Err(error) => logl::log(
                             logl::level::WARN,
-                            format_args!("hull: microfont atlas request: {error}"),
+                            format_args!("hull: render atlas request: {error}"),
                         ),
                     }
                 }
-                self.static_scene =
-                    render::static_scene(&layout, &self.viewport, self.microfont_atlas.as_ref());
+                self.static_scene = render::static_scene(
+                    &layout,
+                    &self.viewport,
+                    self.render_atlas.as_ref(),
+                    &scene_images,
+                );
                 if self.static_scene.dropped != 0 {
                     logl::log(
                         logl::level::WARN,
@@ -753,11 +777,6 @@ impl ApplicationHandler for Hull {
                         ),
                     );
                 }
-                self.images.collect(
-                    self.document.as_ref().unwrap(),
-                    &self.page_url,
-                    layout.image_boxes,
-                );
                 self.snapshot.prepare(&self.page_url, layout.svg, self.javascript.as_ref().map_or_else(||"[]".into(), |js| js.storage_snapshot()));
                 self.layout_generation = Some(self.generation);
                 self.links = links::Links::new(
@@ -957,7 +976,7 @@ impl ApplicationHandler for Hull {
                             size.width,
                             size.height,
                             &self.static_scene.shingles,
-                            self.microfont_atlas.as_ref(),
+                            self.render_atlas.as_ref(),
                         )?;
                     self.frame_counter
                         .produced(self.redraw_reason, size.width, size.height, true);
@@ -1033,6 +1052,8 @@ const START_PAGE_HTML: &str = r#"<!doctype html>
 <title>TRUEOS Hull</title>
 <style>
   body { background: #0f1115; color: #e8ecf2; font-family: sans-serif; margin: 0; padding: 48px 24px; text-align: center; }
+  .brand-row { margin: 0 auto 16px; }
+  .brand-row img { margin: 0 12px; }
   .logo { font-size: 32px; font-weight: bold; letter-spacing: 2px; margin-bottom: 8px; }
   .sub { color: #8c96a8; font-size: 14px; margin-bottom: 28px; }
   form { display: inline-block; }
@@ -1043,6 +1064,11 @@ const START_PAGE_HTML: &str = r#"<!doctype html>
 </style>
 </head>
 <body>
+  <div class="brand-row">
+    <img src="kernel:bgrt" width="64" height="64" alt="Firmware BGRT logo">
+    <img src="kernel:intel-graphics" width="64" height="64" alt="Intel Graphics">
+    <img src="kernel:logo" width="114" height="64" alt="TRUEOS">
+  </div>
   <div class="logo">TRUEOS · HULL</div>
   <div class="sub">Embedded start page (no JavaScript)</div>
   <form action="https://html.duckduckgo.com/html/" method="get">

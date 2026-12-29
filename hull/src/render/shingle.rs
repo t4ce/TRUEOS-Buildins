@@ -9,7 +9,7 @@ use o1ui5::{
 use trueos::ui4_winit::{Error, SceneTarget};
 use trueos::vgpu::*;
 
-use super::MicrofontAtlas;
+use super::RenderAtlas;
 use super::atlas::{PAGE_BYTES, PAGE_COUNT, PAGE_EDGE};
 use super::seed::CAPACITY as SLAB_CAPACITY;
 
@@ -78,7 +78,7 @@ impl ShinglePass {
         width: u32,
         height: u32,
         shingles: &[Shingle],
-        atlas: Option<&MicrofontAtlas>,
+        atlas: Option<&RenderAtlas>,
     ) -> Result<(), Error> {
         self.width = width;
         self.height = height;
