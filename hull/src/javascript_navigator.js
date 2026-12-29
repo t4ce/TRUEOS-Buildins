@@ -20,12 +20,15 @@ if(eventWindow!==null)(()=>{
         *[Symbol.iterator](){check(mimeArrays,this);}
     }
     let plugins=null,mimeTypes=null;
+    const languages=Object.freeze(['en-US']);
     function navigatorState(value){if(value!==navigator)throw new TypeError('Illegal Navigator invocation');}
     class Navigator {
         constructor(){throw new TypeError('Illegal constructor');}
         // Matches the current kernel page/media HTTP request identity.
         get userAgent(){navigatorState(this);return 'TRUEOS net-fetch';}
         get platform(){navigatorState(this);return 'TRUEOS';}
+        get language(){navigatorState(this);return languages[0];}
+        get languages(){navigatorState(this);return languages;}
         get plugins(){
             navigatorState(this);
             if(!plugins){plugins=Object.create(PluginArray.prototype);pluginArrays.add(plugins);}

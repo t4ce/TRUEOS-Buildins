@@ -1,8 +1,8 @@
-//! One static O1UI5 scene built from the browser layout's solid paint inputs.
+//! One static O1UI5 V2 scene built from the browser layout's paint inputs.
 //!
-//! This first seed deliberately keeps only color: the canvas, CSS background
-//! fills and one shade per laid-out text run. Text glyphs, textures, outlines
-//! and interaction are separate later passes.
+//! CSS backgrounds become solid shingles. Text becomes premultiplied microfont
+//! atlas shingles and is omitted until the atlas contains its glyphs; solid
+//! rectangles are never substituted for text.
 use alloc::vec::Vec;
 #[cfg(target_os = "trueos")]
 use num_traits::Float;
@@ -44,59 +44,45 @@ pub(crate) fn from_layout(
         if run.text.trim().is_empty() {
             continue;
         }
-        if let Some(atlas) = atlas
-            && atlas.tile_aspect() > 0.0
-        {
-            let columns = run.text.chars().count().max(1) as f32;
-            let advance = run.advance_px / columns;
-            let height = run.size_px;
-            let width = height * atlas.tile_aspect();
-            let top = run.baseline_y - run.size_px * 9.0 / 11.0;
-            for (index, character) in run.text.chars().enumerate() {
-                if character.is_whitespace() {
-                    continue;
-                }
-                let rect = [run.x + advance * index as f32, top, width, height];
-                let Some(region) = atlas.tile(character) else {
-                    if let Some(rect) = viewport.clip_rect(rect) {
-                        push(&mut scene, rect, run.color);
-                    }
-                    continue;
-                };
-                if let Some(clipped) = viewport.clip_rect(rect) {
-                    let region = clipped_region(rect, clipped, region);
-                    if run.color[3] == 0 {
-                        continue;
-                    }
-                    if scene.shingles.len() == CAPACITY {
-                        scene.dropped += 1;
-                        continue;
-                    }
-                    let [x, y, width, height] = clipped;
-                    let mut shingle = Shingle::textured(
-                        x,
-                        y,
-                        0.0,
-                        width,
-                        height,
-                        region,
-                        SHINGLE_KIND_ATLAS_PREMUL,
-                        NO_PARENT,
-                    );
-                    shingle.color = rgba(run.color[0], run.color[1], run.color[2], run.color[3]);
-                    scene.shingles.push(shingle);
-                }
-            }
+        let Some(atlas) = atlas.filter(|atlas| atlas.tile_aspect() > 0.0) else {
             continue;
-        }
-        let rect = [
-            run.x,
-            run.baseline_y - run.size_px,
-            run.advance_px,
-            run.size_px * 1.25,
-        ];
-        if let Some(rect) = viewport.clip_rect(rect) {
-            push(&mut scene, rect, run.color);
+        };
+        let columns = run.text.chars().count().max(1) as f32;
+        let advance = run.advance_px / columns;
+        let height = run.size_px;
+        let width = height * atlas.tile_aspect();
+        let top = run.baseline_y - run.size_px * 9.0 / 11.0;
+        for (index, character) in run.text.chars().enumerate() {
+            if character.is_whitespace() {
+                continue;
+            }
+            let rect = [run.x + advance * index as f32, top, width, height];
+            let Some(region) = atlas.tile(character) else {
+                continue;
+            };
+            if let Some(clipped) = viewport.clip_rect(rect) {
+                let region = clipped_region(rect, clipped, region);
+                if run.color[3] == 0 {
+                    continue;
+                }
+                if scene.shingles.len() == CAPACITY {
+                    scene.dropped += 1;
+                    continue;
+                }
+                let [x, y, width, height] = clipped;
+                let mut shingle = Shingle::textured(
+                    x,
+                    y,
+                    0.0,
+                    width,
+                    height,
+                    region,
+                    SHINGLE_KIND_ATLAS_PREMUL,
+                    NO_PARENT,
+                );
+                shingle.color = rgba(run.color[0], run.color[1], run.color[2], run.color[3]);
+                scene.shingles.push(shingle);
+            }
         }
     }
 

@@ -34,6 +34,7 @@ pub struct ShinglePass {
     slab_buffer: Buffer,
     atlas_buffer: Buffer,
     atlas_generation: u64,
+    atlas_use_timeline: u64,
     ring: SlabRing<SLAB_CAPACITY>,
     width: u32,
     height: u32,
@@ -63,6 +64,7 @@ impl ShinglePass {
             slab_buffer,
             atlas_buffer,
             atlas_generation: u64::MAX,
+            atlas_use_timeline: 0,
             ring,
             width: 0,
             height: 0,
@@ -86,6 +88,11 @@ impl ShinglePass {
             .timeline(self.queue)
             .map_err(ui_error)?
             .completed;
+        let atlas_needs_upload = atlas
+            .is_some_and(|atlas| atlas.generation() != self.atlas_generation);
+        if atlas_needs_upload && retired < self.atlas_use_timeline {
+            return Err(Error::Busy);
+        }
         if self.ring.begin_write(retired).is_err() {
             return Err(Error::Busy);
         }
@@ -132,8 +139,8 @@ impl ShinglePass {
             }
         }
 
-        if let Some(atlas) = atlas
-            && atlas.generation() != self.atlas_generation
+        if atlas_needs_upload
+            && let Some(atlas) = atlas
         {
             let written = self
                 .device
@@ -169,7 +176,9 @@ impl ShinglePass {
                 &submit,
             )
             .map_err(ui_error)?;
-        self.ring.commit_submitted(point.value);
+        let timeline = point.value;
+        self.ring.commit_submitted(timeline);
+        self.atlas_use_timeline = timeline;
         // Submission stages the GPU release; publish presents that release.
         // Waiting here turns normal GPU latency into Busy after the frame has
         // already been acquired, and a retry then attempts to acquire another

@@ -33,7 +33,8 @@ fn navigator_has_virtual_identity_and_lazy_empty_plugin_collections() {
         &mut engine,
         r#"
         if(window.navigator!==navigator||clientInformation!==navigator||!(navigator instanceof Navigator))throw Error('navigator identity');
-        if(navigator.userAgent!=='TRUEOS net-fetch'||navigator.platform!=='TRUEOS'||navigator.pdfViewerEnabled!==false)throw Error('virtual identity');
+        if(navigator.userAgent!=='TRUEOS net-fetch'||navigator.platform!=='TRUEOS'||navigator.language!=='en-US'||
+            navigator.languages.length!==1||navigator.languages[0]!=='en-US'||navigator.pdfViewerEnabled!==false)throw Error('virtual identity');
         const plugins=navigator.plugins,mimes=navigator.mimeTypes;
         if(plugins!==navigator.plugins||mimes!==navigator.mimeTypes||!(plugins instanceof PluginArray)||!(mimes instanceof MimeTypeArray))throw Error('collection identity');
         if(plugins.length!==0||mimes.length!==0||plugins[0]!==undefined||plugins['Shockwave Flash']!==undefined)throw Error('phantom plugin');

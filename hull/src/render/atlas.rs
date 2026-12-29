@@ -1,5 +1,6 @@
 //! Hull's retained RGBA8 microfont page for O1UI5 V2 textured shingles.
 use alloc::{format, string::{String, ToString}, vec, vec::Vec};
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use o1ui5::{AtlasLayout, AtlasRegion, PageShelf};
 
@@ -9,6 +10,7 @@ pub(super) const PAGE_EDGE: u32 = 512;
 pub(super) const PAGE_COUNT: u32 = 1;
 pub(super) const PAGE_BYTES: usize = (PAGE_EDGE * PAGE_EDGE * 4) as usize;
 const GLYPH_SCALE: u32 = 1;
+static NEXT_ATLAS_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) struct MicrofontAtlas {
     pixels: Vec<u8>,
@@ -38,7 +40,7 @@ impl MicrofontAtlas {
             tile_width: 0,
             tile_height: 0,
             ascii: [None; 128],
-            generation: 0,
+            generation: NEXT_ATLAS_GENERATION.fetch_add(1, Ordering::Relaxed),
         }
     }
 
@@ -107,9 +109,9 @@ impl MicrofontAtlas {
         for y in 0..height {
             for x in 0..width {
                 let source_offset = ((y * width + x) * 4) as usize;
-                // The kernel tile is opaque black-on-white coverage. O1UI5's
-                // premultiplied kind multiplies texture RGB/A by the shingle
-                // color, so store a premultiplied white coverage mask.
+                // Grid pixels are opaque black-on-white coverage. Convert them
+                // to a white premultiplied mask so V2 can tint the glyph with
+                // the shingle color during alpha compositing.
                 let coverage = 255 - source[source_offset];
                 let destination = (
                     ((u32::from(region.uv_min[1]) + y) * PAGE_EDGE
@@ -124,7 +126,6 @@ impl MicrofontAtlas {
         if character.is_ascii() {
             self.ascii[character as usize] = Some(region);
         }
-        self.generation = self.generation.saturating_add(1);
         Ok(())
     }
 
