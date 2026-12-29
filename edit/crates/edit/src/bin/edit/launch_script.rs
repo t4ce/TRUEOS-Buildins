@@ -69,11 +69,11 @@ pub fn ide_project(script: &str) -> io::Result<Option<IdeLaunch<'_>>> {
     };
     if kind == trueos_ide::protocol::ProjectKind::Html && compiler.is_some() { return Err(io::Error::other("HTML projects have no compiler")); }
     let backend = if kind == trueos_ide::protocol::ProjectKind::Html { None } else { Some(match compiler {
-        None | Some("odin-son") => CompilerBackend::OdinSon,
+        None | Some("odinc") | Some("odin-son") => CompilerBackend::Odinc,
         Some("rustc-min") => CompilerBackend::RustcMin,
         _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "Unknown IDE compiler")),
     }) };
-    let entry_path = entry.unwrap_or(match backend { Some(CompilerBackend::OdinSon) => "main.odin", Some(CompilerBackend::RustcMin) => "main.rs", None => "index.html" });
+    let entry_path = entry.unwrap_or(match backend { Some(CompilerBackend::Odinc) => "main.odin", Some(CompilerBackend::RustcMin) => "main.rs", None => "index.html" });
     if !trueos_ide::workspace::valid_source_path(entry_path) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "IDE entry must be a relative project source path"));
     }
@@ -102,8 +102,9 @@ mod tests {
     #[test]
     fn ide_project_and_database_are_literal_and_unambiguous() {
         assert_eq!(ide_project("fs-scope trueosfs\nide-project My Project\nide-db trueosfs:disc7/Source DB.redb\nopen lib.rs\n").unwrap(),
-            Some(IdeLaunch { project: "My Project", database: "trueosfs:disc7/Source DB.redb", kind: trueos_ide::protocol::ProjectKind::Native, configured: false, backend: Some(trueos_ide::protocol::CompilerBackend::OdinSon), entry: "main.odin" }));
+            Some(IdeLaunch { project: "My Project", database: "trueosfs:disc7/Source DB.redb", kind: trueos_ide::protocol::ProjectKind::Native, configured: false, backend: Some(trueos_ide::protocol::CompilerBackend::Odinc), entry: "main.odin" }));
         assert_eq!(ide_project("ide-project example\n").unwrap().unwrap().database, trueos_ide::IDE_DATABASE_PATH);
+        assert_eq!(ide_project("ide-project legacy\nide-compiler odin-son\n").unwrap().unwrap().backend, Some(trueos_ide::protocol::CompilerBackend::Odinc));
         let rust = ide_project("ide-project rust\nide-compiler rustc-min\n").unwrap().unwrap();
         assert_eq!(rust.entry, "main.rs");
         assert_eq!(rust.backend, Some(trueos_ide::protocol::CompilerBackend::RustcMin));

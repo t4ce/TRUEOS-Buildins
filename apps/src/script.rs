@@ -193,9 +193,9 @@ mod tests {
     #[test]
     fn install_fetches_without_launch_options_or_commands() {
         assert_eq!(
-            requests("install odin-son\n"),
+            requests("install odinc\n"),
             vec![Ok(Request {
-                selector: "odin-son".into(),
+                selector: "odinc".into(),
                 install_only: true,
                 start_script: String::new(),
                 new_shell3: false,
@@ -204,8 +204,8 @@ mod tests {
         );
         for invalid in [
             "install",
-            "install --headless odin-son",
-            "install odin-son -- build",
+            "install --headless odinc",
+            "install odinc -- build",
             "install --sh3",
         ] {
             assert!(requests(invalid)[0].is_err(), "{invalid}");

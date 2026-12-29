@@ -67,7 +67,7 @@ pub struct IdeProject {
 
 impl IdeSession {
     pub fn open(database: &Path, project: &str) -> io::Result<Self> {
-        Self::open_config(database, project, CompilerBackend::OdinSon, "main.odin")
+        Self::open_config(database, project, CompilerBackend::Odinc, "main.odin")
     }
 
     pub fn open_config(database: &Path, project: &str, backend: CompilerBackend, entry: &str) -> io::Result<Self> {
@@ -240,7 +240,7 @@ impl IdeSession {
                 &self.project.borrow().source, self.backend.ok_or_else(|| io::Error::other("Project compiler is missing"))?, &self.entry)
                 .map_err(io::Error::other)?;
             let program = match self.backend.ok_or_else(|| io::Error::other("Project compiler is missing"))? {
-                CompilerBackend::OdinSon => "odin-son.bp",
+                CompilerBackend::Odinc => "odinc.bp",
                 CompilerBackend::RustcMin => "rustc-min.bp",
             };
             let path = prepared.request_path.as_str();
@@ -526,8 +526,8 @@ fn select_project(database: &mut SourceDatabase, name: &str, mode: ProjectOpen) 
     }
     let config = match mode {
         ProjectOpen::Configured(config) => config,
-        ProjectOpen::Open if existing.is_none() => ProjectBuildConfig { kind: ProjectKind::Native, compiler: Some(CompilerBackend::OdinSon), entry: "main.odin".into() },
-        ProjectOpen::New => ProjectBuildConfig { kind: ProjectKind::Native, compiler: Some(CompilerBackend::OdinSon), entry: "main.odin".into() },
+        ProjectOpen::Open if existing.is_none() => ProjectBuildConfig { kind: ProjectKind::Native, compiler: Some(CompilerBackend::Odinc), entry: "main.odin".into() },
+        ProjectOpen::New => ProjectBuildConfig { kind: ProjectKind::Native, compiler: Some(CompilerBackend::Odinc), entry: "main.odin".into() },
         ProjectOpen::NewHtml => ProjectBuildConfig { kind: ProjectKind::Html, compiler: None, entry: "index.html".into() },
         ProjectOpen::Open | ProjectOpen::Existing => match database.project_build_config(name).map_err(io::Error::other)? {
             Some(config) => config,
@@ -544,7 +544,7 @@ fn select_project(database: &mut SourceDatabase, name: &str, mode: ProjectOpen) 
                     .ok_or_else(|| io::Error::other("This project has no saved compiler entry point"))?;
                 ProjectBuildConfig {
                     kind: ProjectKind::Native,
-                    compiler: Some(if entry.path.ends_with(".rs") { CompilerBackend::RustcMin } else { CompilerBackend::OdinSon }),
+                    compiler: Some(if entry.path.ends_with(".rs") { CompilerBackend::RustcMin } else { CompilerBackend::Odinc }),
                     entry: entry.path.clone(),
                 }
             }
@@ -852,7 +852,7 @@ mod tests {
 
     #[test]
     fn platform_reference_is_available_for_each_compiler_without_source_changes() {
-        for (backend, entry) in [(CompilerBackend::OdinSon, "main.odin"),
+        for (backend, entry) in [(CompilerBackend::Odinc, "main.odin"),
                                  (CompilerBackend::RustcMin, "main.rs")] {
             let database = TestDatabase::new();
             let mut session = IdeSession::open_config(&database.0, "api", backend, entry).unwrap();
@@ -1008,7 +1008,7 @@ mod tests {
         let mut session = IdeSession::open(&database.0, "demo").unwrap();
         let root = database.0.with_extension("builds");
         let source = session.project.borrow().source.clone();
-        session.tracker.prepare(&root, &source, CompilerBackend::OdinSon, "main.odin").unwrap();
+        session.tracker.prepare(&root, &source, CompilerBackend::Odinc, "main.odin").unwrap();
         let error = session.tracker.finish().unwrap_err();
         let kind = error.kind();
         let mut tail = DiagnosticTail::new();

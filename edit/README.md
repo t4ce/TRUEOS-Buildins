@@ -145,7 +145,7 @@ The builtin enables the optional `ide` Cargo feature. Launch **edit** normally
 and choose **IDE → New Project…** or **IDE → Open Project…** beside the Edit menu.
 Open Project lists the saved project names from the shared
 `/apps/common/ide/projects.redb` database; it does not ask for a filesystem path.
-New Project asks for a name and creates an empty Odin SON `main.odin`.
+New Project asks for a name and creates an empty Odinc `main.odin`.
 
 Opening a project promotes that same editor instance into an IDE workspace.
 Its files use Edit's existing bottom-right document switcher (or **Ctrl+P**),
@@ -201,7 +201,9 @@ script, then returns the endpoint and context for subsequent commands:
 {"action":"open","project":"example","compiler":"rustc-min","entry":"main.rs"}
 ```
 
-`ide-compiler` defaults to `odin-son`, with `main.odin` as its entry.
+`ide-compiler` defaults to `odinc`, with `main.odin` as its entry.
+The former `odin-son` value remains an alias for saved launch scripts and
+project settings, but both launch the current `odinc.bp` compiler.
 `rustc-min` defaults to `main.rs`. `ide-db <literal path>` overrides the shared
 `/apps/common/ide/projects.redb` database. A new project starts with an empty
 entry file. Project documents use the existing document switcher and save
