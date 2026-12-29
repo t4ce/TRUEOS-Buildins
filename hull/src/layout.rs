@@ -154,7 +154,7 @@ fn export(
     let mut phase_started = started;
     let mut phase = |name: &str| {
         let now = crate::execution::Instant::now();
-        trueos::logl::log(
+        crate::logging::log(
             trueos::logl::level::INFO,
             format_args!(
                 "hull: layout phase={} elapsed_ms={} total_ms={}",

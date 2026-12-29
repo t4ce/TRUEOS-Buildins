@@ -349,11 +349,12 @@ impl Images {
                 if started.elapsed() > IMAGE_ADMISSION_DEADLINE {
                     asset.finished = true;
                 } else {
+                    let kernel_asset = asset.url.starts_with("kernel:");
                     match hull_image_request(
                         window,
                         &asset.url,
-                        &self.root,
-                        &self.host,
+                        if kernel_asset { "kernel" } else { &self.root },
+                        if kernel_asset { "kernel" } else { &self.host },
                         asset.size.0,
                         asset.size.1,
                         self.generation,
@@ -513,6 +514,12 @@ fn image_source(attrs: &[rp5::Attribute], base: Option<&Url>) -> Option<String> 
 /// query/fragment data. Bound the public host/path so one failed asset cannot
 /// produce a multi-kilobyte log line.
 fn diagnostic_source(raw: &str) -> String {
+    if raw.starts_with("kernel:")
+        && raw.len() <= 64
+        && raw.bytes().all(|byte| byte.is_ascii_graphic())
+    {
+        return raw.to_owned();
+    }
     let Ok(url) = Url::parse(raw) else {
         return "<invalid-image-url>".into();
     };
@@ -539,7 +546,7 @@ fn attribute<'a>(attrs: &'a [rp5::Attribute], name: &str) -> Option<&'a str> {
 }
 
 fn report(message: core::fmt::Arguments<'_>) {
-    logl::log(logl::level::ERROR, format_args!("hull: image {message}"));
+    crate::logging::log(logl::level::ERROR, format_args!("hull: image {message}"));
 }
 
 #[cfg(test)]

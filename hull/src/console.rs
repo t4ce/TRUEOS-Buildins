@@ -1921,7 +1921,7 @@ fn lease_error(error: vshell::TerminalLeaseError) -> io::Error {
         TerminalLeaseError::Detached => "terminal console is detached",
         TerminalLeaseError::Busy => "terminal ownership could not be transferred",
         TerminalLeaseError::Transport(code) => {
-            trueos::logl::log(
+            crate::logging::log(
                 trueos::logl::level::ERROR,
                 format_args!("hull: terminal lease transport error {code}"),
             );

@@ -92,7 +92,7 @@ impl Scripts {
     }
 
     fn report_counts(&self) {
-        logl::log(
+        crate::logging::log(
             logl::level::INFO,
             format_args!(
                 "hull: scripts collected={} (external bodies are loader-owned)",
@@ -110,5 +110,5 @@ fn attribute<'a>(attrs: &'a [rp5::Attribute], name: &str) -> Option<&'a str> {
 }
 
 fn report(message: core::fmt::Arguments<'_>) {
-    logl::log(logl::level::ERROR, format_args!("hull: {message}"));
+    crate::logging::log(logl::level::ERROR, format_args!("hull: {message}"));
 }

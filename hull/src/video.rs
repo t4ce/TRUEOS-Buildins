@@ -54,7 +54,7 @@ impl Playback {
                 request.url,
                 request.referrer.as_deref().unwrap_or("none"),
             );
-            logl::log(
+            crate::logging::log(
                 if rc > 0 {
                     logl::level::INFO
                 } else {
@@ -84,7 +84,7 @@ impl Playback {
                         _ => "preparation failed before first frame",
                     },
                 );
-                logl::log(
+                crate::logging::log(
                     if status > 0 {
                         logl::level::INFO
                     } else {

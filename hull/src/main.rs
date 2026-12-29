@@ -33,6 +33,7 @@ mod javascript_dom;
 mod javascript_input;
 mod layout;
 mod links;
+mod logging;
 mod render;
 mod scripts;
 mod resource_url;
@@ -216,10 +217,13 @@ impl Hull {
         let mut target =
             SceneTarget::for_window(window.trueos_window_id(), size.width, size.height)
                 .map_err(|error| format!("{error:?}"))?;
+        let render_target = target.render_target();
         target
             .register_context_menu(&HULL_CONTEXT_MENU)
             .map_err(|error| format!("{error:?}"))?;
         self.target = Some(target);
+        self.images.reset(render_target, self.generation);
+        self.images.start_favicon(&self.page_url);
         self.viewport.resize(size.width, size.height);
         if let Some(javascript) = &mut self.javascript {
             let (width, height) = self.viewport.extent();
@@ -312,7 +316,7 @@ impl Hull {
         let commands = match console.poll() {
             Ok(commands) => commands,
             Err(error) => {
-                logl::log(logl::level::ERROR, format_args!("hull: console: {error}"));
+                crate::logging::log(logl::level::ERROR, format_args!("hull: console: {error}"));
                 event_loop.exit();
                 return;
             }
@@ -422,11 +426,11 @@ impl Hull {
         };
         match netfs::fetch_bytes_result_len(operation) {
             Err(-8) => return, // Kernel operation is still pending.
-            Err(code) => logl::log(
+            Err(code) => crate::logging::log(
                 logl::level::ERROR,
                 format_args!("hull: download failed: {code}"),
             ),
-            Ok(len) if len > 4 * 1024 * 1024 => logl::log(
+            Ok(len) if len > 4 * 1024 * 1024 => crate::logging::log(
                 logl::level::ERROR,
                 format_args!("hull: HTML exceeds 4 MiB page budget"),
             ),
@@ -438,7 +442,7 @@ impl Hull {
                 let response_url = match response_url {
                     Ok(url) => url,
                     Err(code) => {
-                        logl::log(logl::level::ERROR, format_args!("hull: response URL unavailable: {code}"));
+                        crate::logging::log(logl::level::ERROR, format_args!("hull: response URL unavailable: {code}"));
                         let _ = netfs::fetch_bytes_discard(operation);
                         self.download = None;
                         return;
@@ -450,7 +454,7 @@ impl Hull {
                 }
                 match netfs::fetch_bytes_read(operation) {
                 Ok(bytes) => {
-                    logl::log(
+                    crate::logging::log(
                         logl::level::INFO,
                         format_args!("hull: downloaded {} bytes={}", self.page_url, bytes.len()),
                     );
@@ -464,7 +468,7 @@ impl Hull {
                     }
                     self.ide_preview = ide_preview::Watch::from_page(&self.page_url, &bytes);
                     let document = rp5::parse(&String::from_utf8_lossy(&bytes));
-                    logl::log(
+                    crate::logging::log(
                         logl::level::INFO,
                         format_args!(
                             "hull: rp5 parsed nodes={} errors={}",
@@ -487,7 +491,7 @@ impl Hull {
                     }
                     self.html = Some(bytes);
                 }
-                Err(code) => logl::log(
+                Err(code) => crate::logging::log(
                     logl::level::ERROR,
                     format_args!("hull: download read failed: {code}"),
                 ),
@@ -516,7 +520,7 @@ impl ApplicationHandler for Hull {
                     self.render_atlas = Some(atlas);
                     self.layout_attempted = false;
                 }
-                Err(error) => logl::log(
+                Err(error) => crate::logging::log(
                     logl::level::WARN,
                     format_args!("hull: render atlas: {error}"),
                 ),
@@ -525,7 +529,7 @@ impl ApplicationHandler for Hull {
         let mut context_actions = 0u8;
         if let Some(target) = &mut self.target {
             if let Err(error) = target.pump_context_menu(&HULL_CONTEXT_MENU, &mut context_actions) {
-                logl::log(
+                crate::logging::log(
                     logl::level::ERROR,
                     format_args!("hull: context menu: {error:?}"),
                 );
@@ -559,14 +563,14 @@ impl ApplicationHandler for Hull {
                             shellio::linef(format_args!("hull: resource {status} {url} {detail}"));
                         }
                     }
-                    javascript::Report::Online => logl::log(
+                    javascript::Report::Online => crate::logging::log(
                         logl::level::INFO,
                         format_args!("hull: QuickJS task online; initial page budget=250ms"),
                     ),
                     javascript::Report::Page {
                         generation,
                         sources,
-                    } => logl::log(
+                    } => crate::logging::log(
                         logl::level::INFO,
                         format_args!("hull: QuickJS page={generation} stored={sources}"),
                     ),
@@ -576,7 +580,7 @@ impl ApplicationHandler for Hull {
                         node,
                         result,
                     } => match result {
-                        Ok(()) => logl::log(
+                        Ok(()) => crate::logging::log(
                             logl::level::INFO,
                             format_args!(
                                 "hull: QuickJS page={generation} node={node} evaluated={origin}"
@@ -584,7 +588,7 @@ impl ApplicationHandler for Hull {
                         ),
                         Err(error) => {
                             shellio::linef(format_args!("[error] node={node} {origin}: {error}"));
-                            logl::log(
+                            crate::logging::log(
                                 logl::level::ERROR,
                                 format_args!(
                                     "hull: QuickJS page={generation} node={node} {origin}: {error}"
@@ -598,14 +602,14 @@ impl ApplicationHandler for Hull {
                         reason,
                     } => {
                         shellio::linef(format_args!("hull: skipped {origin}: {reason}"));
-                        logl::log(
+                        crate::logging::log(
                             logl::level::INFO,
                             format_args!("hull: QuickJS page={generation} {origin}: {reason}"),
                         );
                     }
                     javascript::Report::JobError { generation, error } => {
                         shellio::linef(format_args!("[error] JavaScript job: {error}"));
-                        logl::log(
+                        crate::logging::log(
                             logl::level::ERROR,
                             format_args!("hull: QuickJS page={generation} job: {error}"),
                         );
@@ -617,7 +621,7 @@ impl ApplicationHandler for Hull {
                     } => {
                         if let Err(error) = result {
                             shellio::linef(format_args!("[error] input={kind}: {error}"));
-                            logl::log(
+                            crate::logging::log(
                                 logl::level::ERROR,
                                 format_args!(
                                     "hull: QuickJS page={generation} input={kind}: {error}"
@@ -706,7 +710,7 @@ impl ApplicationHandler for Hull {
             )
             .map_err(|error| error.to_string())
             .and_then(|layout| {
-                logl::log(
+                crate::logging::log(
                     logl::level::INFO,
                     format_args!(
                         "hull: layout complete boxes={} images={} elapsed_ms={}",
@@ -755,7 +759,7 @@ impl ApplicationHandler for Hull {
                 if needs_atlas && self.atlas_request.is_none() {
                     match render::RenderAtlas::request(&layout.text_runs, &image_sources) {
                         Ok(request) => self.atlas_request = Some(request),
-                        Err(error) => logl::log(
+                        Err(error) => crate::logging::log(
                             logl::level::WARN,
                             format_args!("hull: render atlas request: {error}"),
                         ),
@@ -768,7 +772,7 @@ impl ApplicationHandler for Hull {
                     &scene_images,
                 );
                 if self.static_scene.dropped != 0 {
-                    logl::log(
+                    crate::logging::log(
                         logl::level::WARN,
                         format_args!(
                             "hull: O1UI5 seed truncated shingles={} dropped={}",
@@ -792,7 +796,7 @@ impl ApplicationHandler for Hull {
                 Ok(())
             });
             if let Err(error) = result {
-                logl::log(
+                crate::logging::log(
                     logl::level::ERROR,
                     format_args!("hull: layout display failed: {error}"),
                 );
@@ -812,7 +816,7 @@ impl ApplicationHandler for Hull {
     fn can_create_surfaces(&mut self, event_loop: &dyn ActiveEventLoop) {
         if self.window.is_none() {
             if let Err(error) = self.create_window(event_loop) {
-                logl::log(logl::level::ERROR, format_args!("hull: {error}"));
+                crate::logging::log(logl::level::ERROR, format_args!("hull: {error}"));
                 event_loop.exit();
             }
         }
@@ -848,6 +852,7 @@ impl ApplicationHandler for Hull {
                 self.frame_dirty = true;
                 self.redraw_reason = "resize";
                 self.viewport.resize(size.width, size.height);
+                self.layout_attempted = false;
                 if let Some(javascript) = &mut self.javascript {
                     let (width, height) = self.viewport.extent();
                     javascript.update_viewport(width, height);
@@ -1009,7 +1014,7 @@ impl ApplicationHandler for Hull {
                 }
             }
             Err(error) => {
-                logl::log(logl::level::ERROR, format_args!("hull: {error:?}"));
+                crate::logging::log(logl::level::ERROR, format_args!("hull: {error:?}"));
                 event_loop.exit();
             }
         }
@@ -1020,7 +1025,7 @@ fn main() {
     let mut javascript = match javascript::Runtime::start() {
         Ok(runtime) => runtime,
         Err(error) => {
-            logl::log(
+            crate::logging::log(
                 logl::level::ERROR,
                 format_args!("hull: QuickJS task initialization: {error}"),
             );
@@ -1051,23 +1056,24 @@ const START_PAGE_HTML: &str = r#"<!doctype html>
 <meta charset="utf-8">
 <title>TRUEOS Hull</title>
 <style>
-  body { background: #0f1115; color: #e8ecf2; font-family: sans-serif; margin: 0; padding: 48px 24px; text-align: center; }
-  .brand-row { margin: 0 auto 16px; }
-  .brand-row img { margin: 0 12px; }
-  .logo { font-size: 32px; font-weight: bold; letter-spacing: 2px; margin-bottom: 8px; }
-  .sub { color: #8c96a8; font-size: 14px; margin-bottom: 28px; }
-  form { display: inline-block; }
+  html { height: 100%; }
+  body { background: #0f1115; color: #e8ecf2; font-family: sans-serif; margin: 0; padding: 24px; box-sizing: border-box; min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+  .brand-row { width: 100%; display: flex; align-items: center; justify-content: center; gap: 24px; margin-bottom: 18px; }
+  .brand-row img { margin: 0; }
+  .logo { width: 100%; font-size: 32px; font-weight: bold; letter-spacing: 2px; margin-bottom: 8px; }
+  .sub { width: 100%; color: #8c96a8; font-size: 14px; margin-bottom: 28px; }
+  form { display: flex; align-items: center; justify-content: center; }
   input[type="text"] { width: 320px; padding: 10px 14px; font-size: 15px; border: 1px solid #303644; border-radius: 6px; background: #171b22; color: #e8ecf2; }
   button { padding: 10px 18px; font-size: 15px; margin-left: 8px; border: 0; border-radius: 6px; background: #3b82f6; color: #fff; cursor: pointer; }
-  .links { margin-top: 24px; font-size: 13px; color: #8c96a8; }
-  .links a { color: #7aa7ff; margin: 0 10px; text-decoration: none; }
+  .links { width: 100%; display: flex; justify-content: center; gap: 20px; margin-top: 24px; font-size: 13px; color: #8c96a8; }
+  .links a { color: #7aa7ff; margin: 0; text-decoration: none; }
 </style>
 </head>
 <body>
   <div class="brand-row">
-    <img src="kernel:bgrt" width="64" height="64" alt="Firmware BGRT logo">
-    <img src="kernel:intel-graphics" width="64" height="64" alt="Intel Graphics">
-    <img src="kernel:logo" width="114" height="64" alt="TRUEOS">
+    <img src="kernel:bgrt" width="128" height="128" alt="Firmware BGRT logo">
+    <img src="kernel:intel-graphics" width="128" height="128" alt="Intel Graphics">
+    <img src="kernel:logo" width="228" height="128" alt="TRUEOS">
   </div>
   <div class="logo">TRUEOS · HULL</div>
   <div class="sub">Embedded start page (no JavaScript)</div>
@@ -1103,7 +1109,7 @@ const START_PAGE_HTML: &str = r#"<!doctype html>
                 &script,
                 vshell::LaunchDestination::NewShell3,
             ) {
-                logl::log(
+                crate::logging::log(
                     logl::level::ERROR,
                     format_args!("hull: terminal launch failed: {code}"),
                 );
@@ -1111,7 +1117,7 @@ const START_PAGE_HTML: &str = r#"<!doctype html>
             return;
         }
         Err(error) => {
-            logl::log(
+            crate::logging::log(
                 logl::level::ERROR,
                 format_args!("hull: console initialization: {error}"),
             );
@@ -1120,6 +1126,6 @@ const START_PAGE_HTML: &str = r#"<!doctype html>
     };
     let result = EventLoop::new().and_then(|event_loop| event_loop.run_app(app));
     if let Err(error) = result {
-        logl::log(logl::level::ERROR, format_args!("hull: {error}"));
+        crate::logging::log(logl::level::ERROR, format_args!("hull: {error}"));
     }
 }

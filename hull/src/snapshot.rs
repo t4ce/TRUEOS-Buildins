@@ -58,7 +58,7 @@ impl Snapshot {
         let started = self.started.get_or_insert_with(Instant::now);
         if started.elapsed() > Duration::from_secs(5) {
             self.pending = None; // Dropping the future cancels its filesystem operation.
-            logl::log(
+            crate::logging::log(
                 logl::level::ERROR,
                 format_args!("hull: SVG snapshot timed out"),
             );
@@ -70,8 +70,8 @@ impl Snapshot {
         {
             self.pending = None;
             match result {
-                Ok(()) => logl::log(logl::level::INFO, format_args!("hull: SVG snapshot saved")),
-                Err(code) => logl::log(
+                Ok(()) => crate::logging::log(logl::level::INFO, format_args!("hull: SVG snapshot saved")),
+                Err(code) => crate::logging::log(
                     logl::level::ERROR,
                     format_args!("hull: SVG snapshot failed: {code}"),
                 ),

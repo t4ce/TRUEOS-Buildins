@@ -13,7 +13,7 @@ use winit::window::Window;
 /// Keep admission failures visible without logging typed text or pointer payloads.
 pub(super) fn forward(runtime: &mut crate::javascript::Runtime, generation: u64, event: Value) {
     if runtime.enqueue_input(generation, event) == crate::javascript::EnqueueResult::Invalid {
-        trueos::logl::log(
+        crate::logging::log(
             trueos::logl::level::ERROR,
             format_args!(
                 "hull: JavaScript input rejected: malformed record or message exceeds 16 KiB"
