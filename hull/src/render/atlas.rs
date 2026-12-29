@@ -1,23 +1,44 @@
-//! Hull's retained RGBA8 microfont page for O1UI5 V2 textured shingles.
+//! Size-specific Hull glyph masks packed into retained O1UI5 RGBA8 atlas pages.
 use alloc::{format, string::{String, ToString}, vec, vec::Vec};
 use core::sync::atomic::{AtomicU64, Ordering};
+#[cfg(target_os = "trueos")]
+use num_traits::Float;
 
-use o1ui5::{AtlasLayout, AtlasRegion, PageShelf};
+use o1ui5::{AtlasLayout, AtlasRegion, PageAtlas, PageShelf};
 
 use super::super::layout::TextRun;
 
 pub(super) const PAGE_EDGE: u32 = 512;
-pub(super) const PAGE_COUNT: u32 = 1;
+const PAGE_CAPACITY: usize = 8;
+pub(super) const PAGE_COUNT: u32 = PAGE_CAPACITY as u32;
 pub(super) const PAGE_BYTES: usize = (PAGE_EDGE * PAGE_EDGE * 4) as usize;
-const GLYPH_SCALE: u32 = 1;
 static NEXT_ATLAS_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Copy, Clone)]
+struct SizeBinding {
+    requested_q8: u32,
+    height: u32,
+}
+
+#[derive(Copy, Clone)]
+struct GlyphBinding {
+    requested_q8: u32,
+    character: char,
+    region: AtlasRegion,
+}
+
+#[derive(Copy, Clone)]
+struct ResidentRegion {
+    height: u32,
+    character: char,
+    region: AtlasRegion,
+}
 
 pub(crate) struct MicrofontAtlas {
     pixels: Vec<u8>,
-    shelf: PageShelf,
-    tile_width: u32,
-    tile_height: u32,
-    ascii: [Option<AtlasRegion>; 128],
+    pages: PageAtlas<PAGE_CAPACITY>,
+    sizes: Vec<SizeBinding>,
+    glyphs: Vec<GlyphBinding>,
     generation: u64,
 }
 
@@ -32,114 +53,188 @@ impl AtlasRequest {
     }
 }
 
+fn size_q8(size_px: f32) -> u32 {
+    (size_px.max(1.0) * 256.0).round() as u32
+}
+
+fn atlas_character(character: char) -> char {
+    if character.is_whitespace() || !character.is_ascii() {
+        '?'
+    } else {
+        character
+    }
+}
+
 impl MicrofontAtlas {
-    pub(crate) fn new() -> Self {
+    fn new() -> Self {
         Self {
-            pixels: vec![0; PAGE_BYTES],
-            shelf: PageShelf::new(0, PAGE_EDGE as u16, PAGE_EDGE as u16),
-            tile_width: 0,
-            tile_height: 0,
-            ascii: [None; 128],
+            pixels: vec![0; PAGE_BYTES * PAGE_COUNT as usize],
+            pages: PageAtlas::new(PAGE_EDGE, PAGE_EDGE),
+            sizes: Vec::new(),
+            glyphs: Vec::new(),
             generation: NEXT_ATLAS_GENERATION.fetch_add(1, Ordering::Relaxed),
         }
     }
 
     pub(crate) fn request(runs: &[TextRun]) -> Result<AtlasRequest, String> {
-        let mut present = [false; 128];
-        let mut characters = Vec::new();
+        let mut demands = Vec::<(u32, char)>::new();
         for run in runs {
+            let size = size_q8(run.size_px);
             for character in run.text.chars() {
                 if character.is_whitespace() {
                     continue;
                 }
-                let wanted = if character.is_ascii() { character } else { '?' };
-                if !present[wanted as usize] {
-                    present[wanted as usize] = true;
-                    characters.push(wanted);
+                let wanted = atlas_character(character);
+                if !demands.contains(&(size, wanted)) {
+                    demands.push((size, wanted));
                 }
             }
         }
         let (sender, receiver) = trueos::tokio::sync::mpsc::channel(1);
         let task = trueos::worker::spawn(move || {
-            let result = trueos::async_fs::block_on(Self::load_async(characters));
+            let result = trueos::async_fs::block_on(Self::load_async(demands));
             let _ = sender.try_send(result);
-        }).map_err(|error| error.to_string())?;
+        })
+        .map_err(|error| error.to_string())?;
         Ok(AtlasRequest { _task: task, receiver })
     }
 
     pub(crate) fn covers_runs(&self, runs: &[TextRun]) -> bool {
-        runs.iter().flat_map(|run| run.text.chars()).all(|character| {
-            character.is_whitespace()
-                || self.tile(character).is_some()
+        runs.iter().all(|run| {
+            let size = size_q8(run.size_px);
+            self.height(size).is_some()
+                && run
+                    .text
+                    .chars()
+                    .filter(|character| !character.is_whitespace())
+                    .all(|character| self.tile(size, character).is_some())
         })
     }
 
-    async fn load_async(characters: Vec<char>) -> Result<Self, String> {
+    async fn load_async(demands: Vec<(u32, char)>) -> Result<Self, String> {
+        let mut tiles = Vec::with_capacity(demands.len());
+        for (requested_q8, character) in demands {
+            let tile = fetch_mask(requested_q8, character).await?;
+            tiles.push((requested_q8, character, tile));
+        }
+        tiles.sort_by_key(|(_, _, tile)| tile.height);
+
         let mut atlas = Self::new();
-        for character in characters {
-            let tile = fetch_tile(character).await?;
-            atlas.insert(character, &tile)?;
+        let mut regions = Vec::<ResidentRegion>::new();
+        let mut current_height = 0u32;
+        let mut page_chunk = 0u32;
+        let mut shelf = PageShelf::new(0, PAGE_EDGE as u16, PAGE_EDGE as u16);
+        for (requested_q8, character, tile) in tiles {
+            if tile.height != current_height {
+                current_height = tile.height;
+                page_chunk = 0;
+                let page = atlas.open_page(current_height, page_chunk)?;
+                shelf = PageShelf::new(
+                    page,
+                    PAGE_EDGE as u16,
+                    PAGE_EDGE as u16,
+                );
+            }
+
+            let region = if let Some(region) = regions
+                .iter()
+                .find(|entry| entry.height == tile.height && entry.character == character)
+                .map(|entry| entry.region)
+            {
+                region
+            } else {
+                let region = match shelf.allocate(tile.width as u16, tile.height as u16) {
+                    Some(region) => region,
+                    None => {
+                        page_chunk = page_chunk.saturating_add(1);
+                        let page = atlas.open_page(current_height, page_chunk)?;
+                        shelf = PageShelf::new(page, PAGE_EDGE as u16, PAGE_EDGE as u16);
+                        shelf
+                            .allocate(tile.width as u16, tile.height as u16)
+                            .ok_or_else(|| "microfont mask exceeds atlas page".to_string())?
+                    }
+                };
+                let page_bytes = PAGE_BYTES;
+                let page_base = region.page as usize * page_bytes;
+                for y in 0..tile.height {
+                    for x in 0..tile.width {
+                        // Hull's canonical mask uses CPU raster row order; V2
+                        // shingle UV traverses that row axis in reverse. Adapt
+                        // it while packing so the shared image atlas is unchanged.
+                        let source_y = tile.height - 1 - y;
+                        let coverage =
+                            tile.pixels[(source_y * tile.width + x) as usize];
+                        let destination = page_base
+                            + (((u32::from(region.uv_min[1]) + y) * PAGE_EDGE
+                                + u32::from(region.uv_min[0])
+                                + x)
+                                * 4) as usize;
+                        atlas.pixels[destination..destination + 4]
+                            .copy_from_slice(&[coverage, coverage, coverage, coverage]);
+                    }
+                }
+                let region = AtlasRegion::subrect(
+                    region.page,
+                    region.uv_min[0],
+                    region.uv_min[1],
+                    tile.width as u16,
+                    tile.height as u16,
+                );
+                regions.push(ResidentRegion {
+                    height: tile.height,
+                    character,
+                    region,
+                });
+                region
+            };
+            if !atlas.sizes.iter().any(|entry| entry.requested_q8 == requested_q8) {
+                atlas.sizes.push(SizeBinding {
+                    requested_q8,
+                    height: tile.height,
+                });
+            }
+            atlas.glyphs.push(GlyphBinding {
+                requested_q8,
+                character,
+                region,
+            });
         }
         Ok(atlas)
     }
 
-    fn insert(&mut self, character: char, tile: &[u8]) -> Result<(), String> {
-        if tile.len() < 8 {
-            return Err(format!("microfont tile {character:?}: short header"));
-        }
-        let width = u32::from_le_bytes(tile[..4].try_into().unwrap());
-        let height = u32::from_le_bytes(tile[4..8].try_into().unwrap());
-        if width == 0
-            || height == 0
-            || tile.len() != 8 + (width as usize).saturating_mul(height as usize).saturating_mul(4)
-        {
-            return Err(format!("microfont tile {character:?}: invalid extent"));
-        }
-        if self.tile_width == 0 {
-            self.tile_width = width;
-            self.tile_height = height;
-        } else if (self.tile_width, self.tile_height) != (width, height) {
-            return Err(format!("microfont tile {character:?}: inconsistent extent"));
-        }
-        let region = self
-            .shelf
-            .allocate(width as u16, height as u16)
-            .ok_or_else(|| "microfont atlas page full".to_string())?;
-        let source = &tile[8..];
-        for y in 0..height {
-            for x in 0..width {
-                let source_offset = ((y * width + x) * 4) as usize;
-                // Grid pixels are opaque black-on-white coverage. Convert them
-                // to a white premultiplied mask so V2 can tint the glyph with
-                // the shingle color during alpha compositing.
-                let coverage = 255 - source[source_offset];
-                let destination = (
-                    ((u32::from(region.uv_min[1]) + y) * PAGE_EDGE
-                        + u32::from(region.uv_min[0])
-                        + x)
-                        * 4
-                ) as usize;
-                self.pixels[destination..destination + 4]
-                    .copy_from_slice(&[coverage, coverage, coverage, coverage]);
-            }
-        }
-        if character.is_ascii() {
-            self.ascii[character as usize] = Some(region);
-        }
-        Ok(())
+    fn open_page(&mut self, height: u32, chunk: u32) -> Result<u32, String> {
+        let tag = (u64::from(height) << 32) | u64::from(chunk);
+        let lease = self
+            .pages
+            .reserve_pinned(tag)
+            .map_err(|_| "microfont atlas page capacity exhausted".to_string())?;
+        self.pages
+            .commit_upload(lease)
+            .map_err(|_| "microfont atlas page lease".to_string())?;
+        Ok(lease.page)
     }
 
-    pub(crate) fn tile(&self, character: char) -> Option<AtlasRegion> {
-        let key = if character.is_ascii() { character } else { '?' };
-        self.ascii[key as usize]
+    pub(crate) fn height(&self, requested_q8: u32) -> Option<u32> {
+        self.sizes
+            .iter()
+            .find(|entry| entry.requested_q8 == requested_q8)
+            .map(|entry| entry.height)
     }
 
-    pub(crate) const fn tile_aspect(&self) -> f32 {
-        if self.tile_height == 0 {
-            0.0
-        } else {
-            self.tile_width as f32 / self.tile_height as f32
-        }
+    pub(crate) fn tile(&self, requested_q8: u32, character: char) -> Option<AtlasRegion> {
+        let wanted = atlas_character(character);
+        self.glyphs
+            .iter()
+            .find(|entry| entry.requested_q8 == requested_q8 && entry.character == wanted)
+            .map(|entry| entry.region)
+    }
+
+    pub(crate) fn glyph(&self, size_px: f32, character: char) -> Option<(u32, AtlasRegion)> {
+        let requested_q8 = size_q8(size_px);
+        Some((
+            self.height(requested_q8)?,
+            self.tile(requested_q8, character)?,
+        ))
     }
 
     pub(crate) fn generation(&self) -> u64 {
@@ -155,14 +250,35 @@ impl MicrofontAtlas {
     }
 }
 
+struct MaskTile {
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+}
+
 #[cfg(target_os = "trueos")]
-async fn fetch_tile(character: char) -> Result<Vec<u8>, String> {
-    let path = format!("vFile:microfont-grid/{GLYPH_SCALE}/{:x}", character as u32);
-    trueos::async_fs::read_file(path.as_bytes()).await
-        .map_err(|error| format!("microfont tile {character:?}: kernel error {error}"))
+async fn fetch_mask(size_q8: u32, character: char) -> Result<MaskTile, String> {
+    let path = format!("vFile:microfont-mask/{size_q8}/{:x}", character as u32);
+    let bytes = trueos::async_fs::read_file(path.as_bytes())
+        .await
+        .map_err(|error| format!("microfont mask {character:?}: kernel error {error}"))?;
+    if bytes.len() < 8 {
+        return Err(format!("microfont mask {character:?}: short header"));
+    }
+    let width = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+    let height = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+    let expected = 8usize.saturating_add((width as usize).saturating_mul(height as usize));
+    if width == 0 || height == 0 || bytes.len() != expected {
+        return Err(format!("microfont mask {character:?}: invalid extent"));
+    }
+    Ok(MaskTile {
+        width,
+        height,
+        pixels: bytes[8..].to_vec(),
+    })
 }
 
 #[cfg(not(target_os = "trueos"))]
-async fn fetch_tile(_: char) -> Result<Vec<u8>, String> {
-    Err("microfont tiles require TRUEOS".into())
+async fn fetch_mask(_: u32, _: char) -> Result<MaskTile, String> {
+    Err("microfont masks require TRUEOS".into())
 }

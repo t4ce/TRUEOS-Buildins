@@ -1,16 +1,16 @@
-//! One static O1UI5 scene mirroring the OSM retained-slab API. The V2 shader
-//! carries solid layout shingles and premultiplied microfont atlas shingles.
+//! One retained O1UI5 V2 scene carrying Hull's solid paint and size-specific
+//! MicroFont coverage shingles.
 use core::mem::size_of;
 
 use o1ui5::{
-    FramePushV2, Handle, NO_PARENT, SHINGLE_V2_WGSL_FNV1A64, Shingle, ShingleFloorSubmitV2,
-    SlabRing, rgba,
+    AtlasLayout, FramePushV2, Handle, NO_PARENT, SHINGLE_V2_WGSL_FNV1A64, Shingle,
+    ShingleFloorSubmitV2, SlabRing, rgba,
 };
 use trueos::ui4_winit::{Error, SceneTarget};
 use trueos::vgpu::*;
 
 use super::MicrofontAtlas;
-use super::atlas::PAGE_BYTES;
+use super::atlas::{PAGE_BYTES, PAGE_COUNT, PAGE_EDGE};
 use super::seed::CAPACITY as SLAB_CAPACITY;
 
 const GENERATION_BYTES: usize = SlabRing::<SLAB_CAPACITY>::generation_byte_len();
@@ -50,7 +50,7 @@ impl ShinglePass {
             BUFFER_USAGE_MAP_READ | BUFFER_USAGE_MAP_WRITE | BUFFER_USAGE_STORAGE,
         )?;
         let atlas_buffer = device.create_buffer(
-            PAGE_BYTES,
+            PAGE_BYTES * PAGE_COUNT as usize,
             BUFFER_USAGE_MAP_WRITE | BUFFER_USAGE_STORAGE,
         )?;
         let mut ring = SlabRing::new();
@@ -96,6 +96,19 @@ impl ShinglePass {
         if self.ring.begin_write(retired).is_err() {
             return Err(Error::Busy);
         }
+
+        if atlas_needs_upload
+            && let Some(atlas) = atlas
+        {
+            let written = self
+                .device
+                .write_buffer(self.atlas_buffer, 0, atlas.bytes())
+                .map_err(ui_error)?;
+            if written != PAGE_BYTES * PAGE_COUNT as usize {
+                return Err(Error::Unknown(ERR_IO));
+            }
+            self.atlas_generation = atlas.generation();
+        }
         if shingles.is_empty() {
             // An empty static scene is a transparent surface, not a reason to
             // restore the old diagnostic pink frame.
@@ -139,19 +152,6 @@ impl ShinglePass {
             }
         }
 
-        if atlas_needs_upload
-            && let Some(atlas) = atlas
-        {
-            let written = self
-                .device
-                .write_buffer(self.atlas_buffer, 0, atlas.bytes())
-                .map_err(ui_error)?;
-            if written != PAGE_BYTES {
-                return Err(Error::Unknown(ERR_IO));
-            }
-            self.atlas_generation = atlas.generation();
-        }
-
         let submit = self.build_submit_v2();
         let written = self
             .device
@@ -189,7 +189,7 @@ impl ShinglePass {
     fn build_submit_v2(&self) -> ShingleFloorSubmitV2 {
         let generation = self.ring.generation_index();
         let active = self.active;
-        let layout = MicrofontAtlas::layout();
+        let layout = AtlasLayout::new(PAGE_EDGE, PAGE_EDGE, PAGE_COUNT);
         ShingleFloorSubmitV2 {
             shader_package_digest: SHINGLE_V2_WGSL_FNV1A64,
             slab_generation: generation as u8,
@@ -200,7 +200,7 @@ impl ShinglePass {
             active_count: active,
             capacity: SLAB_CAPACITY as u32,
             atlas_byte_offset: 0,
-            atlas_byte_length: layout.total_bytes() as u64,
+            atlas_byte_length: (PAGE_BYTES * PAGE_COUNT as usize) as u64,
             push: FramePushV2::ortho(
                 self.width as f32,
                 self.height as f32,

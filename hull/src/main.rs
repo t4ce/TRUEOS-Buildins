@@ -938,9 +938,8 @@ impl ApplicationHandler for Hull {
                 if !self.pending_publish && self.frame_dirty {
                     self.frame_counter.attempt();
                     let size = window.surface_size();
-                    // One retained O1UI5 V2 scene derived from layout. The
-                    // atlas shader draws solid shingles and textured microfont
-                    // in one pass; there is no second text renderer.
+                    // The retained V2 scene draws solid paint and size-specific
+                    // MicroFont coverage from Hull's O1UI5 page atlas.
                     if self.shingle.is_none() {
                         self.shingle = Some(render::ShinglePass::new().map_err(|code| {
                             if code == trueos::vgpu::ERR_BUSY {
