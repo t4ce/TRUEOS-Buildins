@@ -33,7 +33,7 @@ pub(crate) fn allowed(url: &url::Url) -> bool {
         && url.host_str().is_some()
         && (url.scheme() == "https"
             || (url.scheme() == "http"
-                && url.port().is_some_and(|port| port != 0)
+                && url.port() != Some(0)
                 && is_private_or_loopback_host(url.host_str().unwrap_or(""))))
 }
 
@@ -61,21 +61,22 @@ mod tests {
     }
 
     #[test]
-    fn preview_is_loopback_only_and_requires_an_explicit_port() {
+    fn preview_is_private_or_loopback_and_rejects_port_zero() {
         for u in [
             "https://example.com/a",
             "http://127.0.0.1:49180/index.html",
+            "http://127.0.0.1/",
+            "http://localhost/",
             "http://192.168.178.94:1011/",
+            "http://192.168.178.94/",
             "http://localhost:1011/",
         ] {
             assert!(super::allowed(&url::Url::parse(u).unwrap()));
         }
         for u in [
             "http://example.com:49180/",
-            "http://127.0.0.1/",
             "http://127.0.0.1:0/",
-            "http://192.168.178.94/",
-            "http://localhost/",
+            "http://192.168.178.94:0/",
             "file:///tmp/index.html",
             "https://user@example.com/",
         ] {

@@ -68,9 +68,11 @@ struct Hull {
     frame_counter: shellio::FrameCounter,
     shingle: Option<render::ShinglePass>,
     static_scene: render::StaticScene,
+    scene_dirty: bool,
     render_atlas: Option<render::RenderAtlas>,
     atlas_request: Option<render::AtlasRequest>,
     links: links::Links,
+    layout_export: Option<layout::Export>,
     viewport: viewport::Viewport,
     shift_scroll: bool,
     download: Option<u32>,
@@ -105,6 +107,40 @@ struct DownloadSubmission {
 }
 
 impl Hull {
+    fn note_scroll(&mut self, changed: bool) -> bool {
+        if !changed {
+            return false;
+        }
+        self.links.cancel();
+        self.scene_dirty = true;
+        self.frame_dirty = true;
+        self.redraw_reason = "scroll";
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+        true
+    }
+
+    fn scroll_by(&mut self, dx: f64, dy: f64) -> bool {
+        let changed = self.viewport.scroll_by(dx, dy);
+        self.note_scroll(changed)
+    }
+
+    fn page(&mut self, direction: i32) -> bool {
+        let changed = self.viewport.page(direction);
+        self.note_scroll(changed)
+    }
+
+    fn home(&mut self) -> bool {
+        let changed = self.viewport.home();
+        self.note_scroll(changed)
+    }
+
+    fn end(&mut self) -> bool {
+        let changed = self.viewport.end();
+        self.note_scroll(changed)
+    }
+
     fn open_link(&mut self, url: String, new_shell: bool) {
         if links::download_url(&url) {
             self.submit_download(url, None);
@@ -709,7 +745,7 @@ impl ApplicationHandler for Hull {
                 self.viewport.extent(),
             )
             .map_err(|error| error.to_string())
-            .and_then(|layout| {
+            .and_then(|mut layout| {
                 crate::logging::log(
                     logl::level::INFO,
                     format_args!(
@@ -781,13 +817,22 @@ impl ApplicationHandler for Hull {
                         ),
                     );
                 }
-                self.snapshot.prepare(&self.page_url, layout.svg, self.javascript.as_ref().map_or_else(||"[]".into(), |js| js.storage_snapshot()));
+                self.snapshot.prepare(
+                    &self.page_url,
+                    core::mem::take(&mut layout.svg),
+                    self.javascript
+                        .as_ref()
+                        .map_or_else(|| "[]".into(), |js| js.storage_snapshot()),
+                );
                 self.layout_generation = Some(self.generation);
                 self.links = links::Links::new(
                     self.document.as_ref().unwrap(),
-                    layout.link_boxes,
+                    core::mem::take(&mut layout.link_boxes),
                     &self.page_url,
                 );
+                layout.json = String::new();
+                self.layout_export = Some(layout);
+                self.scene_dirty = false;
                 self.frame_dirty = true;
                 self.redraw_reason = "layout";
                 if let Some(window) = &self.window {
@@ -923,9 +968,7 @@ impl ApplicationHandler for Hull {
                     dx = dy;
                     dy = 0.0;
                 }
-                if self.viewport.scroll_by(dx, dy) {
-                    self.links.cancel();
-                }
+                self.scroll_by(dx, dy);
                 Ok(())
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
@@ -939,26 +982,41 @@ impl ApplicationHandler for Hull {
                     Key::Named(NamedKey::F5) => {
                         if !self.page_url.is_empty() { self.start_page(self.page_url.clone()); }
                     }
-                    Key::Named(NamedKey::ArrowUp) => { self.viewport.scroll_by(0.0, -48.0); }
-                    Key::Named(NamedKey::ArrowDown) => { self.viewport.scroll_by(0.0, 48.0); }
-                    Key::Named(NamedKey::ArrowLeft) => { self.viewport.scroll_by(-48.0, 0.0); }
-                    Key::Named(NamedKey::ArrowRight) => { self.viewport.scroll_by(48.0, 0.0); }
-                    Key::Named(NamedKey::PageUp) => { self.viewport.page(-1); }
-                    Key::Named(NamedKey::PageDown) => { self.viewport.page(1); }
-                    Key::Named(NamedKey::Home) => { self.viewport.home(); }
-                    Key::Named(NamedKey::End) => { self.viewport.end(); }
+                    Key::Named(NamedKey::ArrowUp) => { self.scroll_by(0.0, -48.0); }
+                    Key::Named(NamedKey::ArrowDown) => { self.scroll_by(0.0, 48.0); }
+                    Key::Named(NamedKey::ArrowLeft) => { self.scroll_by(-48.0, 0.0); }
+                    Key::Named(NamedKey::ArrowRight) => { self.scroll_by(48.0, 0.0); }
+                    Key::Named(NamedKey::PageUp) => { self.page(-1); }
+                    Key::Named(NamedKey::PageDown) => { self.page(1); }
+                    Key::Named(NamedKey::Home) => { self.home(); }
+                    Key::Named(NamedKey::End) => { self.end(); }
                     _ => {}
                 }
                 Ok(())
             }
             WindowEvent::RedrawRequested => (|| {
-                let window = self.window.as_ref().unwrap();
-                let target = self.target.as_mut().unwrap();
                 // Moving the retained UI4 frame is compositor work. A generic
                 // redraw notification does not invalidate our content.
                 if !self.frame_dirty && !self.pending_publish {
                     return Ok(());
                 }
+                if !self.pending_publish && self.frame_dirty && self.scene_dirty {
+                    let scene = self.layout_export.as_ref().map(|layout| {
+                        let images = self.images.scene_images();
+                        render::static_scene(
+                            layout,
+                            &self.viewport,
+                            self.render_atlas.as_ref(),
+                            &images,
+                        )
+                    });
+                    if let Some(scene) = scene {
+                        self.static_scene = scene;
+                    }
+                    self.scene_dirty = false;
+                }
+                let window = self.window.as_ref().unwrap();
+                let target = self.target.as_mut().unwrap();
                 if !self.pending_publish && self.frame_dirty {
                     self.frame_counter.attempt();
                     let size = window.surface_size();
@@ -1057,7 +1115,7 @@ const START_PAGE_HTML: &str = r#"<!doctype html>
 <title>TRUEOS Hull</title>
 <style>
   html { height: 100%; }
-  body { background: #0f1115; color: #e8ecf2; font-family: sans-serif; margin: 0; padding: 24px; box-sizing: border-box; min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+  body { background: #0f1115; color: #e8ecf2; font-family: sans-serif; margin: 0; padding: 24px; box-sizing: border-box; height: 100vh; min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
   .brand-row { width: 100%; display: flex; align-items: center; justify-content: center; gap: 24px; margin-bottom: 18px; }
   .brand-row img { margin: 0; }
   .logo { width: 100%; font-size: 32px; font-weight: bold; letter-spacing: 2px; margin-bottom: 8px; }
@@ -1071,9 +1129,9 @@ const START_PAGE_HTML: &str = r#"<!doctype html>
 </head>
 <body>
   <div class="brand-row">
-    <img src="kernel:bgrt" width="128" height="128" alt="Firmware BGRT logo">
-    <img src="kernel:intel-graphics" width="128" height="128" alt="Intel Graphics">
-    <img src="kernel:logo" width="228" height="128" alt="TRUEOS">
+    <img src="kernel:bgrt" width="540" height="180" alt="Firmware BGRT logo">
+    <img src="kernel:intel-graphics" width="180" height="180" alt="Intel Graphics">
+    <img src="kernel:logo" width="320" height="180" alt="TRUEOS">
   </div>
   <div class="logo">TRUEOS · HULL</div>
   <div class="sub">Embedded start page (no JavaScript)</div>
@@ -1090,8 +1148,10 @@ const START_PAGE_HTML: &str = r#"<!doctype html>
 "#;
 
     if app.queued_urls.is_empty() {
-        app.document = Some(rp5::parse(START_PAGE_HTML));
         app.page_url = String::from("about:blank");
+        let document = rp5::parse(START_PAGE_HTML);
+        app.css.parse_document(&document, &app.page_url);
+        app.document = Some(document);
     }
     app.console = match console::Console::start() {
         Ok(Some(console)) => Some(console),

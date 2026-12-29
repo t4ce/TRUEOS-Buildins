@@ -32,11 +32,16 @@ pub(crate) fn from_layout(
         ));
 
     let (frame_width, frame_height) = viewport.frame_extent();
-    push(&mut scene, [0.0, 0.0, frame_width as f32, frame_height as f32], layout.canvas_color);
+    push(
+        &mut scene,
+        [0.0, 0.0, frame_width as f32, frame_height as f32],
+        layout.canvas_color,
+        frame_height as f32,
+    );
 
     for background in &layout.background_quads {
         if let Some(rect) = viewport.clip_rect(background.rect) {
-            push(&mut scene, rect, background.color);
+            push(&mut scene, rect, background.color, frame_height as f32);
         }
     }
 
@@ -50,7 +55,7 @@ pub(crate) fn from_layout(
         if !resident
             && let Some(rect) = viewport.clip_rect(image.rect)
         {
-            push(&mut scene, rect, [232, 235, 239, 255]);
+            push(&mut scene, rect, [232, 235, 239, 255], frame_height as f32);
         }
     }
     if let Some(atlas) = atlas {
@@ -79,6 +84,7 @@ pub(crate) fn from_layout(
                     continue;
                 }
                 let [x, y, width, height] = clipped;
+                let y = frame_height as f32 - y - height;
                 scene.shingles.push(Shingle::textured(
                     x,
                     y,
@@ -125,6 +131,7 @@ pub(crate) fn from_layout(
                 continue;
             }
             let [x, y, width, height] = clipped;
+            let y = frame_height as f32 - y - height;
             let mut shingle = Shingle::textured(
                 x,
                 y,
@@ -164,7 +171,7 @@ fn clipped_region(uv: [f32; 4], region: AtlasRegion) -> AtlasRegion {
     )
 }
 
-fn push(scene: &mut StaticScene, rect: [f32; 4], color: [u8; 4]) {
+fn push(scene: &mut StaticScene, rect: [f32; 4], color: [u8; 4], frame_height: f32) {
     if color[3] == 0 {
         return;
     }
@@ -173,6 +180,7 @@ fn push(scene: &mut StaticScene, rect: [f32; 4], color: [u8; 4]) {
         return;
     }
     let [x, y, width, height] = rect;
+    let y = frame_height - y - height;
     scene.shingles.push(Shingle::rect(
         x,
         y,
