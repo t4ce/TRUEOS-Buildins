@@ -133,3 +133,33 @@ fn performance_marks_measures_and_clears_use_the_existing_clock() {
         )
         .unwrap();
 }
+
+#[test]
+fn crypto_compat_supplies_monaco_ids_without_claiming_cryptographic_strength() {
+    verify(
+        r#"
+        const bytes = new Uint8Array(16);
+        if (crypto.getRandomValues(bytes) !== bytes) throw Error('return identity');
+        if (bytes.some(value => value === undefined)) throw Error('unfilled bytes');
+        const uuid = crypto.randomUUID();
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(uuid)) throw Error('uuid '+uuid);
+        let rejected = false; try { crypto.getRandomValues(new Float32Array(2)); } catch (error) { rejected = error instanceof TypeError; }
+        if (!rejected) throw Error('float array accepted');
+    "#,
+    );
+}
+
+#[test]
+fn intl_shim_covers_word_segmentation_and_locale_formatters() {
+    verify(
+        r#"
+        const words = [...new Intl.Segmenter('en', {granularity:'word'}).segment('hello, trueos')];
+        if (words.map(item => item.segment).join('|') !== 'hello|, |trueos') throw Error('segments');
+        if (!words[0].isWordLike || words[1].isWordLike) throw Error('word-like');
+        if (Intl.Segmenter.supportedLocalesOf('en-US').length !== 1) throw Error('supported locales');
+        if (String(new Intl.Locale('en-US')) !== 'en-US' || new Intl.Locale('en-US').language !== 'en') throw Error('locale');
+        if (new Intl.Collator('en').compare('a', 'b') !== -1) throw Error('collator');
+        if (new Intl.NumberFormat('en').format(42) !== '42') throw Error('number');
+    "#,
+    );
+}

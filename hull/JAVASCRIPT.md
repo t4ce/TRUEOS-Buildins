@@ -186,6 +186,19 @@ Document.createEvent supports Event/Events/HTMLEvents and CustomEvent through
 the existing Event wrappers. Returned events require initEvent/initCustomEvent
 before dispatch. Unsupported event interfaces raise NotSupportedError.
 
+The DOM bootstrap also provides compatibility surfaces over those primitives:
+`classList`/`DOMTokenList`, `document.createElementNS` for XHTML, SVG and MathML,
+`append`/`prepend`/`replaceChildren`/`before`/`after`/`replaceWith`/`remove`/
+`replaceChild`/`contains`, `CSS.escape`, and a bounded `MutationObserver` for
+attribute, child-list and character-data records delivered as microtasks.
+`queryCommandSupported` and `execCommand` return false so clipboard authority
+stays closed. A canvas `getContext('2d')` returns a bounded no-op context for
+feature probes and text metrics; it does not paint pixels. `UIEvent` and the
+common mouse, pointer, keyboard, focus, input, wheel, drag and clipboard event
+classes are JavaScript constructors over the existing Event target; trusted
+input translation remains a separate bridge. Geometry queries such as
+`getBoundingClientRect` and `getComputedStyle` are not fabricated by this layer.
+
 Native jQuery accepts `$(function ($) { ... })` and `$(document).ready(fn)`.
 Callbacks use the existing DOM-ready signal, run asynchronously in Promise jobs,
 receive jQuery and use the page document as `this`. Late registrations also run;
@@ -291,9 +304,14 @@ Native diagnostics and script errors use the same output path.
 
 Small synchronous helpers are `performance.now()` (monotonic milliseconds since
 VM creation), `atob()` and `btoa()` (Base64 and binary byte strings, with invalid
-input errors named `InvalidCharacterError`). They add no DOM objects. QuickJS
-already provides `Date`/`Date.now()`, JSON, URI helpers and standard language
-builtins.
+input errors named `InvalidCharacterError`), `TextDecoder` for bounded UTF-8 and
+UTF-16LE/BE buffers, and a bounded performance timeline (`mark`, `measure`,
+`getEntries*`, `clearMarks`, `clearMeasures`). A compact `Intl` shim provides
+word/grapheme segmentation, locale tags, collation and basic number/date
+formatting. `crypto.getRandomValues` and `crypto.randomUUID` supply page-local
+identifiers from the compatibility RNG; they are not cryptographic material and
+are limited to 65,536 bytes per call. QuickJS already provides `Date`/`Date.now()`,
+JSON, URI helpers and standard language builtins.
 
 `setTimeout(callback, delay, ...args)`/`clearTimeout(id)` and
 `setInterval(callback, delay, ...args)`/`clearInterval(id)` share one monotonic
@@ -306,6 +324,9 @@ negative results become zero, and nested chains use the HTML 4 ms clamp
 once nesting exceeds five. Late deadlines do not generate catch-up bursts:
 intervals rearm after callback completion using the same ID. Both clear
 functions cancel either kind, including an interval cancelling itself.
+`requestAnimationFrame(callback)` schedules the callback through this same timer
+lane at a 16 ms cadence with a `performance.now()` timestamp, and
+`cancelAnimationFrame(id)` clears the underlying deadline.
 
 Each realm admits at most 256 pending timers. Full queues throw
 QuotaExceededError. String/eval handlers are explicitly unsupported and throw

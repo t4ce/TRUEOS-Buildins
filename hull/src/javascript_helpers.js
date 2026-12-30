@@ -145,6 +145,136 @@
     }
     Object.defineProperty(TextDecoder.prototype, Symbol.toStringTag, {value:'TextDecoder', configurable:true});
 
+    if (typeof globalThis.Intl === 'undefined') {
+        function localeTag(value) {
+            if (value === undefined) return 'en';
+            const tag = `${value}`.trim().replace(/_/g, '-');
+            if (!/^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$/.test(tag)) throw new RangeError(`Invalid language tag: ${value}`);
+            return tag;
+        }
+        class Locale {
+            constructor(value, options = {}) {
+                this._tag = localeTag(value);
+                this._language = this._tag.split('-')[0].toLowerCase();
+                this._region = options.region ? `${options.region}`.toUpperCase() : null;
+            }
+            get language() { return this._language; }
+            get region() { return this._region; }
+            get baseName() { return this._region ? `${this._language}-${this._region}` : this._language; }
+            toString() { return this._tag; }
+        }
+        class Segmenter {
+            constructor(locales, options = {}) {
+                this._locale = localeTag(Array.isArray(locales) ? locales[0] : locales);
+                this._granularity = options?.granularity ?? 'grapheme';
+                if (!['grapheme','word','sentence'].includes(this._granularity))
+                    throw new RangeError(`Invalid segment granularity: ${this._granularity}`);
+            }
+            resolvedOptions() { return {locale:this._locale, granularity:this._granularity}; }
+            segment(input) {
+                const text = `${input}`;
+                const granularity = this._granularity;
+                return { [Symbol.iterator]: function* segments() {
+                    if (granularity === 'word') {
+                        const pattern = /[\p{L}\p{N}_]+|[^\p{L}\p{N}_]+/gu;
+                        let match;
+                        while ((match = pattern.exec(text)) !== null) {
+                            yield {segment:match[0], index:match.index, input:text, isWordLike:/[\p{L}\p{N}_]/u.test(match[0])};
+                        }
+                        return;
+                    }
+                    if (granularity === 'grapheme') {
+                        let current = '', start = 0, index = 0, join = false;
+                        for (const character of text) {
+                            const mark = /\p{M}/u.test(character);
+                            if (current && !mark && !join && character !== '\u200d' && current.at(-1) !== '\u200d') {
+                                yield {segment:current, index:start, input:text};
+                                start = index;
+                                current = '';
+                            }
+                            current += character;
+                            join = character === '\u200d';
+                            index += character.length;
+                        }
+                        if (current) yield {segment:current, index:start, input:text};
+                        return;
+                    }
+                    let start = 0;
+                    for (let index = 0; index < text.length; index++) {
+                        if (/[.!?]/.test(text[index])) {
+                            yield {segment:text.slice(start, index + 1), index:start, input:text};
+                            start = index + 1;
+                        }
+                    }
+                    if (start < text.length) yield {segment:text.slice(start), index:start, input:text};
+                }};
+            }
+            static supportedLocalesOf(locales) {
+                const list = locales === undefined ? [] : Array.isArray(locales) ? locales : [locales];
+                return list.map(localeTag);
+            }
+        }
+        class Collator {
+            constructor(locales, options = {}) { this._locale = localeTag(Array.isArray(locales) ? locales[0] : locales); this._options = options; }
+            compare(a, b) { const x = `${a}`, y = `${b}`; return x < y ? -1 : x > y ? 1 : 0; }
+            resolvedOptions() { return {locale:this._locale, usage:this._options.usage ?? 'sort'}; }
+        }
+        class NumberFormat {
+            constructor(locales, options = {}) {
+                this._locale = localeTag(Array.isArray(locales) ? locales[0] : locales);
+                this._options = options;
+                this._format = value => {
+                    const number = Number(value);
+                    return Number.isNaN(number) ? 'NaN' : String(number);
+                };
+            }
+            get format() { return this._format; }
+            resolvedOptions() { return {locale:this._locale}; }
+        }
+        class DateTimeFormat {
+            constructor(locales, options = {}) {
+                this._locale = localeTag(Array.isArray(locales) ? locales[0] : locales);
+                this._options = options;
+                this._format = value => {
+                    const date = value === undefined ? new Date() : new Date(value);
+                    return Number.isNaN(date.getTime()) ? 'Invalid Date' : date.toISOString();
+                };
+            }
+            get format() { return this._format; }
+            resolvedOptions() { return {locale:this._locale}; }
+        }
+        Object.defineProperty(globalThis, 'Intl', {value:{Locale, Segmenter, Collator, NumberFormat, DateTimeFormat}, writable:true, configurable:true, enumerable:true});
+    }
+
+    // Monaco identifiers and editor IDs need stable randomness. This is a
+    // compatibility RNG for page-local identifiers, not cryptographic material.
+    if (typeof globalThis.crypto === 'undefined') {
+        function randomByte() { return Math.floor(Math.random() * 256); }
+        const compatibilityCrypto = {
+            getRandomValues(array) {
+                if (!ArrayBuffer.isView(array) || /Float|DataView/.test(Object.prototype.toString.call(array)))
+                    throw new TypeError('crypto.getRandomValues requires an integer typed array');
+                if (array.byteLength > 65536)
+                    throw new RangeError('crypto.getRandomValues input exceeds 65536 bytes');
+                const bytes = new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
+                for (let index = 0; index < bytes.length; index++) bytes[index] = randomByte();
+                return array;
+            },
+            randomUUID() {
+                const bytes = new Uint8Array(16);
+                compatibilityCrypto.getRandomValues(bytes);
+                bytes[6] = (bytes[6] & 0x0f) | 0x40;
+                bytes[8] = (bytes[8] & 0x3f) | 0x80;
+                const hex = [];
+                for (const byte of bytes) hex.push((byte + 0x100).toString(16).slice(1));
+                return `${hex.slice(0,4).join('')}-${hex.slice(4,6).join('')}-${hex.slice(6,8).join('')}-${hex.slice(8,10).join('')}-${hex.slice(10).join('')}`;
+            },
+        };
+        Object.defineProperty(globalThis, 'crypto', {
+            value: compatibilityCrypto, writable: true, configurable: true, enumerable: true,
+        });
+    }
+
     // Monaco records input-latency marks and reads their measures back. Keep a
     // small bounded timeline on the existing performance.now() clock.
     if (typeof performance === 'object' && performance !== null && typeof performance.now === 'function') {
@@ -193,7 +323,7 @@
                 const entryNameValue = entryName(name);
                 let startTime = 0, endTime;
                 let options = startOrOptions;
-                if (options && typeof options === 'object' && ('start' in options || 'end' in options || 'duration' in options)) {
+                if (options && typeof options === 'object' && !Number.isFinite(+options.startTime)) {
                     if (options.start !== undefined) startTime = markTime(options.start);
                     if (options.end !== undefined) endTime = markTime(options.end);
                     else if (options.duration !== undefined) endTime = startTime + Number(options.duration);

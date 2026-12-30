@@ -112,6 +112,116 @@ fn selectors_create_lazy_identity_preserving_standard_wrappers() {
 }
 
 #[test]
+fn class_list_and_namespaced_elements_cover_monaco_style_dom_basics() {
+    let (mut engine, _) = fixture("<p>compat</p>");
+    evaluate(
+        &mut engine,
+        r#"
+        const element = document.createElement('div');
+        element.setAttribute('class', 'alpha beta alpha');
+        const list = element.classList;
+        if (list !== element.classList || !(list instanceof DOMTokenList)) throw Error('identity');
+        if (list.length !== 2 || list[0] !== 'alpha' || list.item(1) !== 'beta' || list.item(2) !== null) throw Error('tokens');
+        if (list.value !== 'alpha beta alpha') throw Error('raw value');
+        list.add('gamma', 'beta');
+        if (element.className !== 'alpha beta gamma') throw Error('add');
+        if (list.toggle('beta') !== false || list.toggle('beta') !== true) throw Error('toggle');
+        if (!list.replace('gamma', 'delta') || list.replace('missing', 'x')) throw Error('replace');
+        list.value = 'one two';
+        if ([...list].join('.') !== 'one.two' || list.contains('two') !== true) throw Error('value set');
+        let invalid = false; try { list.add(''); } catch (error) { invalid = error.name === 'SyntaxError'; }
+        if (!invalid) throw Error('empty token');
+        invalid = false; try { list.add('a b'); } catch (error) { invalid = error.name === 'InvalidCharacterError'; }
+        if (!invalid) throw Error('space token');
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        if (svg.namespaceURI !== 'http://www.w3.org/2000/svg' || svg.localName !== 'svg') throw Error('svg');
+        svg.classList.add('icon');
+        if (svg.getAttribute('class') !== 'icon') throw Error('svg classList');
+        const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        svg.appendChild(rect);
+        document.body.appendChild(svg);
+        if (rect.parentNode !== svg || rect.namespaceURI !== svg.namespaceURI) throw Error('svg tree');
+        let namespace = false; try { document.createElementNS('urn:other', 'x'); } catch (error) { namespace = error.name === 'NotSupportedError'; }
+        if (!namespace) throw Error('unknown namespace');
+        "#,
+    );
+}
+
+#[test]
+fn mutation_observer_delivers_attribute_and_child_records_in_microtasks() {
+    let (mut engine, _) = fixture("<p>observer</p>");
+    evaluate(
+        &mut engine,
+        r#"
+        globalThis.records = [];
+        const root = document.createElement('div');
+        document.body.appendChild(root);
+        const observer = new MutationObserver(list => records.push(...list));
+        observer.observe(root, {attributes:true, attributeOldValue:true, attributeFilter:['class','id'], childList:true, subtree:true});
+        root.setAttribute('class', 'one');
+        root.className = 'two';
+        root.id = 'root';
+        root.setAttribute('data-ignored', 'yes');
+        const child = document.createElement('span');
+        root.appendChild(child);
+        child.className = 'kid';
+        globalThis.root = root;
+        globalThis.child = child;
+        globalThis.observer = observer;
+        "#,
+    );
+    while engine.execute_pending_job().unwrap() {}
+    evaluate(
+        &mut engine,
+        r#"
+        const attributes = records.filter(record => record.type === 'attributes');
+        if (attributes.map(record => record.attributeName).join(',') !== 'class,class,id,class') throw Error('attribute order');
+        if (attributes[0].oldValue !== null || attributes[1].oldValue !== 'one' || attributes[2].oldValue !== null || attributes[3].oldValue !== null) throw Error('old values');
+        if (records.some(record => record.attributeName === 'data-ignored')) throw Error('filter');
+        if (!records.some(record => record.type === 'childList' && record.target === root && record.addedNodes[0] === child)) throw Error('child list');
+        observer.disconnect();
+        const count = records.length;
+        root.className = 'after';
+        if (records.length !== count) throw Error('disconnect');
+        "#,
+    );
+}
+
+#[test]
+fn boilerplate_helpers_cover_monaco_event_tree_css_escape_and_canvas_probes() {
+    let (mut engine, _) = fixture("<p>helpers</p>");
+    evaluate(
+        &mut engine,
+        r#"
+        const parent = document.createElement('div');
+        const one = document.createElement('span'), two = document.createElement('span');
+        parent.append(one, 'text', two);
+        if (parent.childNodes.length !== 3 || parent.firstChild !== one || parent.lastChild !== two) throw Error('append');
+        parent.prepend('first');
+        if (parent.firstChild.textContent !== 'first' || !parent.contains(one) || !parent.hasChildNodes()) throw Error('prepend contains');
+        const replacement = document.createElement('b');
+        if (parent.replaceChild(replacement, one) !== one || parent.contains(one) || replacement.parentNode !== parent) throw Error('replaceChild');
+        replacement.before('before'); replacement.after('after');
+        if (replacement.previousSibling.textContent !== 'before' || replacement.nextSibling.textContent !== 'after') throw Error('before after');
+        replacement.remove();
+        if (replacement.parentNode !== null) throw Error('remove');
+        parent.replaceChildren('only');
+        if (parent.firstChild.textContent !== 'only' || parent.childNodes.length !== 1) throw Error('replaceChildren');
+        if (CSS.escape('a b') !== 'a\\ b' || CSS.escape('1abc') !== '\\31 abc' || CSS.escape('-') !== '\\-') throw Error('CSS.escape');
+        const pointer = new PointerEvent('pointerdown', {clientX:12, pointerId:7, pointerType:'mouse'});
+        if (!(pointer instanceof MouseEvent) || !(pointer instanceof UIEvent) || pointer.clientX !== 12 || pointer.pointerId !== 7 || pointer.pointerType !== 'mouse') throw Error('pointer event');
+        const keyboard = new KeyboardEvent('keydown', {key:'a', ctrlKey:true});
+        if (keyboard.key !== 'a' || !keyboard.ctrlKey || !keyboard.getModifierState('Control')) throw Error('keyboard event');
+        if (document.queryCommandSupported('copy') || document.execCommand('copy')) throw Error('clipboard admission');
+        const canvas = document.createElement('canvas');
+        const context = canvas.getContext('2d');
+        if (!context || context !== canvas.getContext('2d') || context.canvas !== canvas) throw Error('canvas context');
+        if (context.measureText('hello').width <= 0 || canvas.getContext('webgl') !== null || parent.getContext('2d') !== null) throw Error('canvas probe');
+    "#,
+    );
+}
+
+#[test]
 fn attributes_reflect_into_rp5_and_dom_string_conversion_is_standard() {
     let (mut engine, document) = fixture("<div id='before' class='old' title='x'></div>");
     evaluate(

@@ -254,3 +254,33 @@ fn queue_microtask_runs_at_the_promise_checkpoint_before_timers_and_next_scripts
         ]
     );
 }
+
+#[test]
+fn animation_frames_use_the_timer_lane_and_cancel_cleanly() {
+    let mut runtime = Runtime::start().unwrap();
+    begin(
+        &mut runtime,
+        34,
+        r#"<script>
+        console.log('script');
+        globalThis.frameThis = null;
+        const cancelled = requestAnimationFrame(()=>{throw Error('cancelled frame')});
+        cancelAnimationFrame(cancelled);
+        requestAnimationFrame(function(timestamp){
+            frameThis = this;
+            if (this !== globalThis) throw Error('frame this');
+            console.log('frame:' + typeof timestamp);
+            Promise.resolve().then(()=>console.log('job'));
+        });
+        setTimeout(()=>console.log('timer'), 0);
+    </script>"#,
+    );
+    let (_, mut reports) = snapshot(&mut runtime, 34);
+    let started = Instant::now();
+    while output(&reports).len() < 4 && started.elapsed() < Duration::from_secs(1) {
+        std::thread::sleep(Duration::from_millis(2));
+        reports.extend(runtime.poll());
+    }
+    success(&reports);
+    assert_eq!(output(&reports), ["script", "timer", "frame:number", "job"]);
+}

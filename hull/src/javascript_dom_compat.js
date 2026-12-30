@@ -1,5 +1,34 @@
     // Small DOM compatibility layer built on the existing rp5 gateway. These
     // interfaces retain page-visible identity and stay inside the DOM budgets.
+    const cssObject = globalThis.CSS ?? {};
+    if (typeof cssObject.escape !== 'function') {
+        cssObject.escape = function escape(value) {
+            const input = `${value}`;
+            let output = '';
+            for (let index = 0; index < input.length; index++) {
+                const code = input.charCodeAt(index);
+                if (code === 0) { output += '\ufffd'; continue; }
+                if ((code >= 1 && code <= 0x1f) || code === 0x7f
+                    || index === 0 && code >= 0x30 && code <= 0x39
+                    || index === 1 && code >= 0x30 && code <= 0x39 && input.charCodeAt(0) === 0x2d) {
+                    output += `\\${code.toString(16)} `;
+                    continue;
+                }
+                if (index === 0 && code === 0x2d && input.length === 1) { output += '\\-'; continue; }
+                if (code >= 0x80 || code === 0x2d || code === 0x5f
+                    || code >= 0x30 && code <= 0x39
+                    || code >= 0x41 && code <= 0x5a
+                    || code >= 0x61 && code <= 0x7a) {
+                    output += input[index];
+                } else output += `\\${input[index]}`;
+            }
+            return output;
+        };
+        if (globalThis.CSS === undefined) {
+            Object.defineProperty(globalThis, 'CSS', {value:cssObject, writable:true, configurable:true, enumerable:true});
+        }
+    }
+
     const tokenLists = new WeakMap(), classLists = new WeakMap();
     const classWhitespace = /[\t\n\f\r ]/;
     function classListElement(value) {
@@ -76,7 +105,9 @@
             const oldValue = attribute(element, 'get', 'class'), tokens = classListTokens(element);
             const index = tokens.indexOf(oldToken);
             if (index < 0) return false;
-            tokens[index] = newToken;
+            const existing = tokens.indexOf(newToken);
+            if (existing >= 0 && existing !== index) tokens.splice(index, 1);
+            else tokens[index] = newToken;
             setClassList(element, tokens, oldValue);
             return true;
         }
@@ -139,6 +170,119 @@
                 throw new DOMException('Unsupported element namespace', 'NotSupportedError');
             return wrap(request('createNS', s.id, uri, string(qualifiedName)));
         },
+    });
+    Object.defineProperties(Document.prototype, {
+        queryCommandSupported: {configurable:true, writable:true, value:function () { return false; }},
+        queryCommandEnabled: {configurable:true, writable:true, value:function () { return false; }},
+        queryCommandState: {configurable:true, writable:true, value:function () { return false; }},
+        queryCommandValue: {configurable:true, writable:true, value:function () { return ''; }},
+        execCommand: {configurable:true, writable:true, value:function () { return false; }},
+    });
+
+    const canvasContexts = new WeakMap();
+    function canvasContext(canvas) {
+        if (canvasContexts.has(canvas)) return canvasContexts.get(canvas);
+        const noop = function () {};
+        const context = {
+            canvas, fillStyle:'#000000', strokeStyle:'#000000', globalAlpha:1,
+            globalCompositeOperation:'source-over', font:'10px sans-serif', textAlign:'start',
+            textBaseline:'alphabetic', lineWidth:1, lineCap:'butt', lineJoin:'miter',
+            imageSmoothingEnabled:true, shadowColor:'transparent', shadowBlur:0,
+            shadowOffsetX:0, shadowOffsetY:0,
+            save:noop, restore:noop, scale:noop, rotate:noop, translate:noop, transform:noop,
+            setTransform:noop, resetTransform:noop, clearRect:noop, fillRect:noop, strokeRect:noop,
+            beginPath:noop, closePath:noop, moveTo:noop, lineTo:noop, bezierCurveTo:noop,
+            quadraticCurveTo:noop, arc:noop, arcTo:noop, ellipse:noop, rect:noop, fill:noop,
+            stroke:noop, clip:noop, fillText:noop, strokeText:noop, drawImage:noop,
+            putImageData:noop,
+            createLinearGradient(){ return {addColorStop:noop}; },
+            createRadialGradient(){ return {addColorStop:noop}; },
+            createPattern(){ return null; },
+            measureText(text) {
+                const size = parseFloat(`${this.font}`) || 10;
+                const width = `${text}`.length * size * 0.6;
+                return {width, actualBoundingBoxAscent:size * 0.8, actualBoundingBoxDescent:size * 0.2, fontBoundingBoxAscent:size * 0.8, fontBoundingBoxDescent:size * 0.2};
+            },
+            getImageData(x, y, width, height) {
+                width = Math.max(0, width | 0); height = Math.max(0, height | 0);
+                if (!Number.isFinite(width) || !Number.isFinite(height) || width * height > 1024 * 1024)
+                    throw new RangeError('canvas image data exceeds 1 MiB');
+                return {width, height, data:new Uint8ClampedArray(width * height * 4)};
+            },
+            createImageData(width, height) {
+                width = Math.max(0, width | 0); height = Math.max(0, height | 0);
+                if (width * height > 1024 * 1024) throw new RangeError('canvas image data exceeds 1 MiB');
+                return {width, height, data:new Uint8ClampedArray(width * height * 4)};
+            },
+            isPointInPath(){ return false; },
+            isPointInStroke(){ return false; },
+        };
+        canvasContexts.set(canvas, context);
+        return context;
+    }
+    Object.defineProperty(Element.prototype, 'getContext', {
+        configurable: true, writable: true,
+        value: function getContext(type) {
+            if (state(this).name !== 'CANVAS' || state(this).namespace !== htmlNamespace) return null;
+            return `${type}` === '2d' ? canvasContext(this) : null;
+        },
+    });
+
+    function nodeArguments(values) {
+        const nodes = [];
+        for (const value of values) {
+            nodes.push(value instanceof Node ? value : globalThis.document.createTextNode(string(value)));
+        }
+        return nodes;
+    }
+    Object.defineProperties(Node.prototype, {
+        contains: {configurable:true, writable:true, value:function contains(other) {
+            if (other == null) return false;
+            if (!(other instanceof Node)) throw new TypeError('Expected a Node');
+            let current = other;
+            while (current) {
+                if (current === this) return true;
+                current = current.parentNode;
+            }
+            return false;
+        }},
+        hasChildNodes: {configurable:true, writable:true, value:function hasChildNodes() { return this.firstChild !== null; }},
+        replaceChild: {configurable:true, writable:true, value:function replaceChild(child, oldChild) {
+            required(arguments, 2);
+            if (child === oldChild) return oldChild;
+            if (oldChild.parentNode !== this) throw new DOMException('Node is not a child of this parent', 'NotFoundError');
+            this.insertBefore(child, oldChild);
+            this.removeChild(oldChild);
+            return oldChild;
+        }},
+        append: {configurable:true, writable:true, value:function append(...values) {
+            for (const node of nodeArguments(values)) this.appendChild(node);
+        }},
+        prepend: {configurable:true, writable:true, value:function prepend(...values) {
+            const anchor = this.firstChild;
+            for (const node of nodeArguments(values)) this.insertBefore(node, anchor);
+        }},
+        replaceChildren: {configurable:true, writable:true, value:function replaceChildren(...values) {
+            while (this.firstChild) this.removeChild(this.firstChild);
+            for (const node of nodeArguments(values)) this.appendChild(node);
+        }},
+        before: {configurable:true, writable:true, value:function before(...values) {
+            if (!this.parentNode) return;
+            for (const node of nodeArguments(values)) this.parentNode.insertBefore(node, this);
+        }},
+        after: {configurable:true, writable:true, value:function after(...values) {
+            if (!this.parentNode) return;
+            const anchor = this.nextSibling;
+            for (const node of nodeArguments(values)) this.parentNode.insertBefore(node, anchor);
+        }},
+        replaceWith: {configurable:true, writable:true, value:function replaceWith(...values) {
+            if (!this.parentNode) return;
+            for (const node of nodeArguments(values)) this.parentNode.insertBefore(node, this);
+            this.parentNode.removeChild(this);
+        }},
+        remove: {configurable:true, writable:true, value:function remove() {
+            if (this.parentNode) this.parentNode.removeChild(this);
+        }},
     });
 
     // MutationObserver: bounded attribute and child-list records delivered in

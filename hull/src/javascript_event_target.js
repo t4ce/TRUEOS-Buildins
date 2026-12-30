@@ -59,6 +59,137 @@ class CustomEvent extends Event {
         this.initEvent(type,bubbles,cancelable);eventState(this).detail=detail;
     }
 }
+class UIEvent extends Event {
+    constructor(type, options = {}) {
+        super(type, options);
+        const state = eventState(this);
+        state.view = options?.view ?? null;
+        state.detail = options?.detail ?? 0;
+    }
+    get view() { return eventState(this).view; }
+    get detail() { return eventState(this).detail; }
+    get which() { return 0; }
+}
+class MouseEvent extends UIEvent {
+    constructor(type, options = {}) {
+        super(type, options);
+        const state = eventState(this);
+        for (const name of ['screenX','screenY','clientX','clientY','movementX','movementY']) state[name] = +options?.[name] || 0;
+        state.button = +options?.button || 0;
+        state.buttons = +options?.buttons || 0;
+        state.ctrlKey = !!options?.ctrlKey; state.shiftKey = !!options?.shiftKey;
+        state.altKey = !!options?.altKey; state.metaKey = !!options?.metaKey;
+        state.relatedTarget = options?.relatedTarget ?? null;
+    }
+    get screenX() { return eventState(this).screenX; }
+    get screenY() { return eventState(this).screenY; }
+    get clientX() { return eventState(this).clientX; }
+    get clientY() { return eventState(this).clientY; }
+    get movementX() { return eventState(this).movementX; }
+    get movementY() { return eventState(this).movementY; }
+    get button() { return eventState(this).button; }
+    get buttons() { return eventState(this).buttons; }
+    get ctrlKey() { return eventState(this).ctrlKey; }
+    get shiftKey() { return eventState(this).shiftKey; }
+    get altKey() { return eventState(this).altKey; }
+    get metaKey() { return eventState(this).metaKey; }
+    get relatedTarget() { return eventState(this).relatedTarget; }
+    getModifierState(name) {
+        const state = eventState(this);
+        return ({Alt:state.altKey, Control:state.ctrlKey, Meta:state.metaKey, Shift:state.shiftKey})[name] ?? false;
+    }
+}
+class PointerEvent extends MouseEvent {
+    constructor(type, options = {}) {
+        super(type, options);
+        const state = eventState(this);
+        state.pointerId = +options?.pointerId || 0;
+        state.width = +options?.width || 1; state.height = +options?.height || 1;
+        state.pressure = +options?.pressure || 0; state.tangentialPressure = +options?.tangentialPressure || 0;
+        state.tiltX = +options?.tiltX || 0; state.tiltY = +options?.tiltY || 0;
+        state.pointerType = options?.pointerType ?? '';
+        state.isPrimary = !!options?.isPrimary;
+    }
+    get pointerId() { return eventState(this).pointerId; }
+    get width() { return eventState(this).width; }
+    get height() { return eventState(this).height; }
+    get pressure() { return eventState(this).pressure; }
+    get tangentialPressure() { return eventState(this).tangentialPressure; }
+    get tiltX() { return eventState(this).tiltX; }
+    get tiltY() { return eventState(this).tiltY; }
+    get pointerType() { return eventState(this).pointerType; }
+    get isPrimary() { return eventState(this).isPrimary; }
+}
+class KeyboardEvent extends UIEvent {
+    constructor(type, options = {}) {
+        super(type, options);
+        const state = eventState(this);
+        state.key = `${options?.key ?? ''}`; state.code = `${options?.code ?? ''}`;
+        state.location = +options?.location || 0; state.repeat = !!options?.repeat;
+        state.isComposing = !!options?.isComposing;
+        state.ctrlKey = !!options?.ctrlKey; state.shiftKey = !!options?.shiftKey;
+        state.altKey = !!options?.altKey; state.metaKey = !!options?.metaKey;
+        state.keyCode = +options?.keyCode || 0; state.charCode = +options?.charCode || 0;
+    }
+    get key() { return eventState(this).key; }
+    get code() { return eventState(this).code; }
+    get location() { return eventState(this).location; }
+    get repeat() { return eventState(this).repeat; }
+    get isComposing() { return eventState(this).isComposing; }
+    get ctrlKey() { return eventState(this).ctrlKey; }
+    get shiftKey() { return eventState(this).shiftKey; }
+    get altKey() { return eventState(this).altKey; }
+    get metaKey() { return eventState(this).metaKey; }
+    get keyCode() { return eventState(this).keyCode; }
+    get charCode() { return eventState(this).charCode; }
+    get which() { return this.keyCode || this.charCode; }
+    getModifierState(name) {
+        const state = eventState(this);
+        return ({Alt:state.altKey, Control:state.ctrlKey, Meta:state.metaKey, Shift:state.shiftKey})[name] ?? false;
+    }
+}
+class FocusEvent extends UIEvent {
+    constructor(type, options = {}) {
+        super(type, options);
+        eventState(this).relatedTarget = options?.relatedTarget ?? null;
+    }
+    get relatedTarget() { return eventState(this).relatedTarget; }
+}
+class InputEvent extends UIEvent {
+    constructor(type, options = {}) {
+        super(type, options);
+        const state = eventState(this);
+        state.data = options?.data ?? null; state.inputType = `${options?.inputType ?? ''}`;
+        state.isComposing = !!options?.isComposing; state.dataTransfer = options?.dataTransfer ?? null;
+    }
+    get data() { return eventState(this).data; }
+    get inputType() { return eventState(this).inputType; }
+    get isComposing() { return eventState(this).isComposing; }
+    get dataTransfer() { return eventState(this).dataTransfer; }
+}
+class WheelEvent extends MouseEvent {
+    constructor(type, options = {}) {
+        super(type, options);
+        const state = eventState(this);
+        state.deltaX = +options?.deltaX || 0; state.deltaY = +options?.deltaY || 0;
+        state.deltaZ = +options?.deltaZ || 0; state.deltaMode = +options?.deltaMode || 0;
+    }
+    get deltaX() { return eventState(this).deltaX; }
+    get deltaY() { return eventState(this).deltaY; }
+    get deltaZ() { return eventState(this).deltaZ; }
+    get deltaMode() { return eventState(this).deltaMode; }
+}
+class DragEvent extends MouseEvent {
+    constructor(type, options = {}) { super(type, options); eventState(this).dataTransfer = options?.dataTransfer ?? null; }
+    get dataTransfer() { return eventState(this).dataTransfer; }
+}
+class ClipboardEvent extends Event {
+    constructor(type, options = {}) { super(type, options); eventState(this).clipboardData = options?.clipboardData ?? null; }
+    get clipboardData() { return eventState(this).clipboardData; }
+}
+Object.defineProperties(WheelEvent, {
+    DOM_DELTA_PIXEL: {value:0, enumerable:true}, DOM_DELTA_LINE: {value:1, enumerable:true}, DOM_DELTA_PAGE: {value:2, enumerable:true},
+});
 function registerEventTarget(target, parent=() => null) {
     eventTargets.set(target, {listeners:new Map(), parent});
 }
