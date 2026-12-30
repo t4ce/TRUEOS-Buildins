@@ -6,6 +6,13 @@ body accumulation. Apps retains catalog parsing and its SHA-256 verification
 policy. When TRUEOSFS is mounted, verified archives are durably published through
 typed filesystem writes before AppDB import or launch. Without any mounted
 filesystem (including a RAM disk), Apps still opens its network catalog and TUI.
+
+After each successful catalog load or `R` reload, Apps publishes the complete
+online archive-name snapshot to HyperVMCP through the restricted
+`trueos_cabi_hyperv_mcp_publish_online_apps_v1` bridge. HyperVMCP performs no
+HTTP fetch itself; it merges that snapshot with the installed AppDB when
+`list_apps` is called. The `refresh` pullbot verb performs the same fetch and
+publication without downloading or launching an app.
 It verifies downloads in memory and imports the complete bundle directly into
 RAM AppDB, then launches by archive name. Space/install imports without launching.
 The TUI reads fetched state from RAM AppDB in this mode; nothing is persisted.

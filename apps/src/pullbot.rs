@@ -11,6 +11,17 @@ pub fn report(message: &str) {
         format_args!("apps pullbot: {message}"),
     );
 }
+
+/// Mirror a successfully fetched catalogue into HyperVMCP. Publication is best-effort and never
+/// changes download, verification or launch behavior.
+pub fn publish_catalog(apps: &[super::catalog::OnlineApp]) {
+    let payload = super::catalog::hyperv_catalog_payload(apps);
+    match trueos::hyperv_mcp::publish_online_apps(payload.as_bytes()) {
+        Ok(count) => report(&format!("catalog published to HyperVMCP apps={count}")),
+        Err(code) => report(&format!("HyperVMCP catalog publication unavailable ({code})")),
+    }
+}
+
 pub async fn drain(bytes: &[u8]) -> String {
     let script = match core::str::from_utf8(bytes) {
         Ok(script) => script,
@@ -19,6 +30,13 @@ pub async fn drain(bytes: &[u8]) -> String {
             return DRAINED.into();
         }
     };
+    let non_comment_lines: alloc::vec::Vec<&str> = script
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    let refresh_only = !non_comment_lines.is_empty()
+        && non_comment_lines.iter().all(|line| *line == "refresh");
     let requests = requests(script);
     if requests.is_empty() {
         report("drained: 0 requests");
@@ -39,6 +57,11 @@ pub async fn drain(bytes: &[u8]) -> String {
             return format!("apps:info:{message}");
         }
     };
+    publish_catalog(&catalog);
+    if refresh_only {
+        report(&format!("refreshed catalog: apps={}", catalog.len()));
+        return DRAINED.into();
+    }
     let mut queued = 0;
     let mut failed = 0;
     for request in requests {

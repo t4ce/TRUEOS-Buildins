@@ -262,6 +262,18 @@ pub fn verify(app: &OnlineApp, bytes: &[u8]) -> bool {
 pub fn url(app: &OnlineApp) -> &str {
     &app.url
 }
+
+/// Newline-separated archive basenames accepted by HyperVMCP's read-only catalogue cache.
+pub fn hyperv_catalog_payload(apps: &[OnlineApp]) -> String {
+    let mut payload = String::new();
+    for app in apps {
+        if !payload.is_empty() {
+            payload.push('\n');
+        }
+        payload.push_str(app.archive_name.as_str());
+    }
+    payload
+}
 #[cfg(test)]
 mod tests {
     use super::*;

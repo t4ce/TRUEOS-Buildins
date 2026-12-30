@@ -30,6 +30,7 @@ pub use v::vgpu;
 /// Cursor-scoped UI4 drag payloads and floating previews.
 pub use v::vdrag as ui4_drag;
 pub use v::vinput as hid;
+pub use v::vhyperv_mcp as hyperv_mcp;
 pub use v::vmail;
 pub use v::vmedia;
 pub use v::vnet;

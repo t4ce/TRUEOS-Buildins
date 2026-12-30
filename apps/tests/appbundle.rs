@@ -19,6 +19,7 @@ struct State {
     fetched: Vec<String>,
     published: Vec<String>,
     imports: Vec<String>,
+    hyperv_catalogs: Vec<Vec<String>>,
     launches: Vec<(String, String, vshell::LaunchDestination)>,
     errors: Vec<String>,
     logs: Vec<(u8, String)>,
@@ -135,6 +136,15 @@ pub mod vshell {
         Ok(())
     }
 }
+pub mod hyperv_mcp {
+    pub fn publish_online_apps(payload: &[u8]) -> Result<u64, i32> {
+        let text = core::str::from_utf8(payload).map_err(|_| -22)?;
+        let apps: Vec<String> = text.lines().map(str::to_string).collect();
+        let count = apps.len() as u64;
+        super::state(|s| s.hyperv_catalogs.push(apps));
+        Ok(count)
+    }
+}
 mod fetch {
     pub const CATALOG_LIMIT: usize = 1024 * 1024;
     pub const ARCHIVE_LIMIT: usize = 128 * 1024 * 1024;
@@ -185,6 +195,24 @@ fn successful_pull_does_not_issue_a_catalog_failure_notice() {
     state(|s| {
         assert_eq!(s.launches.len(),1);
         assert!(s.logs.iter().all(|(level,_)| *level != logl::level::INFO));
+    });
+}
+
+#[test]
+fn refresh_publishes_the_complete_catalog_without_downloading_or_launching() {
+    reset(&["paper", "codex", "sqlite"]);
+    assert_eq!(run(pullbot::drain(b"refresh\n")), "apps pullbot drained");
+    state(|s| {
+        assert_eq!(
+            s.hyperv_catalogs,
+            [vec![
+                String::from("paper.bp"),
+                String::from("codex.bp"),
+                String::from("sqlite.bp"),
+            ]]
+        );
+        assert!(s.fetched.is_empty() && s.published.is_empty() && s.imports.is_empty());
+        assert!(s.launches.is_empty());
     });
 }
 
