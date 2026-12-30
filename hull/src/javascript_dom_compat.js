@@ -155,6 +155,52 @@
         },
     });
 
+    class DOMRect {
+        constructor(x = 0, y = 0, width = 0, height = 0) {
+            this.x = +x || 0; this.y = +y || 0; this.width = +width || 0; this.height = +height || 0;
+        }
+        get left() { return this.width < 0 ? this.x + this.width : this.x; }
+        get top() { return this.height < 0 ? this.y + this.height : this.y; }
+        get right() { return this.width < 0 ? this.x : this.x + this.width; }
+        get bottom() { return this.height < 0 ? this.y : this.y + this.height; }
+        toJSON() { return {x:this.x, y:this.y, width:this.width, height:this.height, top:this.top, right:this.right, bottom:this.bottom, left:this.left}; }
+        static fromRect(rect = {}) { return new DOMRect(rect.x, rect.y, rect.width, rect.height); }
+    }
+    const scrollPositions = new WeakMap();
+    function geometryRect(element) {
+        if (state(element).type !== 1) throw new TypeError('Expected an Element');
+        const rect = request('geometry', state(element).id);
+        return rect === null ? null : new DOMRect(rect[0], rect[1], rect[2], rect[3]);
+    }
+    function scrollPosition(element) {
+        let value = scrollPositions.get(element);
+        if (!value) { value = {left:0, top:0}; scrollPositions.set(element, value); }
+        return value;
+    }
+    Object.defineProperties(Element.prototype, {
+        getBoundingClientRect: {configurable:true, writable:true, value:function getBoundingClientRect() { return geometryRect(this) ?? new DOMRect(); }},
+        getClientRects: {configurable:true, writable:true, value:function getClientRects() {
+            const rect = geometryRect(this);
+            return rect && rect.width > 0 && rect.height > 0 ? [rect] : [];
+        }},
+        clientWidth: {configurable:true, get() { const rect = geometryRect(this); return rect ? Math.round(rect.width) : 0; }},
+        clientHeight: {configurable:true, get() { const rect = geometryRect(this); return rect ? Math.round(rect.height) : 0; }},
+        offsetWidth: {configurable:true, get() { const rect = geometryRect(this); return rect ? Math.round(rect.width) : 0; }},
+        offsetHeight: {configurable:true, get() { const rect = geometryRect(this); return rect ? Math.round(rect.height) : 0; }},
+        scrollWidth: {configurable:true, get() { const rect = geometryRect(this); return rect ? Math.round(rect.width) : 0; }},
+        scrollHeight: {configurable:true, get() { const rect = geometryRect(this); return rect ? Math.round(rect.height) : 0; }},
+        offsetLeft: {configurable:true, get() { const rect = geometryRect(this); return rect ? Math.round(rect.left) : 0; }},
+        offsetTop: {configurable:true, get() { const rect = geometryRect(this); return rect ? Math.round(rect.top) : 0; }},
+        scrollLeft: {configurable:true, get() { return scrollPosition(this).left; }, set(value) {
+            const next = Number(value);
+            scrollPosition(this).left = Number.isFinite(next) && next > 0 ? next : 0;
+        }},
+        scrollTop: {configurable:true, get() { return scrollPosition(this).top; }, set(value) {
+            const next = Number(value);
+            scrollPosition(this).top = Number.isFinite(next) && next > 0 ? next : 0;
+        }},
+    });
+
     const htmlNamespace = 'http://www.w3.org/1999/xhtml';
     const svgNamespace = 'http://www.w3.org/2000/svg';
     const mathMlNamespace = 'http://www.w3.org/1998/Math/MathML';
@@ -282,6 +328,30 @@
         }},
         remove: {configurable:true, writable:true, value:function remove() {
             if (this.parentNode) this.parentNode.removeChild(this);
+        }},
+    });
+    Object.defineProperties(Element.prototype, {
+        insertAdjacentHTML: {configurable:true, writable:true, value:function insertAdjacentHTML(position, text) {
+            required(arguments, 2);
+            const where = string(position).toLowerCase();
+            const holder = globalThis.document.createElement('div');
+            holder.innerHTML = string(text);
+            const nodes = [...holder.childNodes];
+            if (where === 'beforebegin') this.before(...nodes);
+            else if (where === 'afterbegin') this.prepend(...nodes);
+            else if (where === 'beforeend') this.append(...nodes);
+            else if (where === 'afterend') this.after(...nodes);
+            else throw new DOMException('Invalid insertion position', 'SyntaxError');
+        }},
+        insertAdjacentText: {configurable:true, writable:true, value:function insertAdjacentText(position, text) {
+            required(arguments, 2);
+            const node = globalThis.document.createTextNode(string(text));
+            const where = string(position).toLowerCase();
+            if (where === 'beforebegin') this.before(node);
+            else if (where === 'afterbegin') this.prepend(node);
+            else if (where === 'beforeend') this.append(node);
+            else if (where === 'afterend') this.after(node);
+            else throw new DOMException('Invalid insertion position', 'SyntaxError');
         }},
     });
 
@@ -505,3 +575,5 @@
         Object.defineProperty(Constructor.prototype, Symbol.toStringTag, {value:Constructor.name, configurable:true});
         Object.defineProperty(globalThis, Constructor.name, {value:Constructor, writable:true, configurable:true});
     }
+    Object.defineProperty(DOMRect.prototype, Symbol.toStringTag, {value:'DOMRect', configurable:true});
+    Object.defineProperty(globalThis, 'DOMRect', {value:DOMRect, writable:true, configurable:true});

@@ -122,9 +122,16 @@ mod resource_failure_tests;
 mod resource_tests;
 #[path = "../../../src/scripts.rs"]
 mod scripts;
+#[path = "../../../src/shellio.rs"]
+mod shellio;
+#[path = "../../../src/css.rs"]
+mod css;
+#[path = "../../../src/layout.rs"]
+mod layout;
+#[path = "../../../src/links.rs"]
+mod links;
 #[path = "../../../src/selectors.rs"]
 mod selectors;
-#[cfg(test)]
 #[path = "../../../src/viewport.rs"]
 mod viewport;
 #[cfg(test)]

@@ -592,6 +592,12 @@ fn run(options: Options) -> Result<(), String> {
         css.poll_downloads();
     }
     css.freeze();
+    if let Some(runtime) = &mut live_runtime {
+        runtime.set_css_snapshot(css.snapshot(1));
+        if !options.no_window {
+            runtime.update_viewport(options.width, options.height);
+        }
+    }
     let css_requests = netfs::requested()
         .into_iter()
         .skip(resource_request_count)

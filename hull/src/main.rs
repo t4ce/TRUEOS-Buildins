@@ -21,6 +21,7 @@ use winit::platform::trueos::{ActiveEventLoopExtTrueOS, WindowExtTrueOS};
 use winit::window::{Window, WindowAttributes, WindowId};
 
 mod execution;
+mod browser_mcp;
 mod chrome;
 mod console;
 mod css;
@@ -96,6 +97,12 @@ struct Hull {
     console: Option<console::Console>,
     queued_urls: VecDeque<QueuedNavigation>,
     pending_submissions: VecDeque<DownloadSubmission>,
+    browser_mcp: Option<browser_mcp::Service>,
+    pending_browser_actions: VecDeque<(
+        String,
+        trueos::tokio::sync::oneshot::Sender<Result<serde_json::Value, String>>,
+        trueos::tokio::sync::oneshot::Receiver<Result<String, String>>,
+    )>,
 }
 
 struct QueuedNavigation {
@@ -170,6 +177,176 @@ impl Hull {
     fn page(&mut self, direction: i32) -> bool {
         let changed = self.viewport.page(direction);
         self.note_scroll(changed)
+    }
+
+    fn poll_browser_mcp(&mut self) {
+        let mut commands = Vec::new();
+        if let Some(service) = self.browser_mcp.as_mut() {
+            commands = service.poll();
+        }
+        for command in commands {
+            self.handle_browser_command(command);
+        }
+    }
+
+    fn handle_browser_command(&mut self, command: browser_mcp::Command) {
+        let browser_mcp::Command { name, arguments, reply } = command;
+        let text = |key: &str| arguments.get(key).and_then(serde_json::Value::as_str).map(str::to_owned);
+        match name.as_str() {
+            "browser_state" => {
+                let _ = reply.send(Ok(serde_json::json!({
+                    "url":self.page_url,
+                    "loading":self.page_pending(),
+                    "render_generation":self.generation,
+                    "document_ready":self.document.is_some(),
+                })));
+            }
+            "browser_navigate" => {
+                let Some(url) = text("url") else {
+                    let _ = reply.send(Err("url is required".into()));
+                    return;
+                };
+                match shellio::page_url(&url) {
+                    Ok(url) => {
+                        self.start_page(url.clone());
+                        let _ = reply.send(Ok(serde_json::json!({"navigation":"started","url":url})));
+                    }
+                    Err(error) => { let _ = reply.send(Err(error.into())); }
+                }
+            }
+            "browser_eval" => {
+                let Some(expression) = text("expression") else {
+                    let _ = reply.send(Err("expression is required".into()));
+                    return;
+                };
+                let Some(javascript) = self.javascript.as_mut() else {
+                    let _ = reply.send(Err("page JavaScript is unavailable".into()));
+                    return;
+                };
+                let (inner_tx, inner_rx) = trueos::tokio::sync::oneshot::channel();
+                if let Err(error) = javascript.evaluate_for_mcp(expression, inner_tx) {
+                    crate::logging::log(logl::level::WARN, format_args!("hull: MCP eval: {error}"));
+                    let _ = reply.send(Err("the active page realm is unavailable".into()));
+                } else {
+                    self.pending_browser_actions.push_back((String::from("browser_eval"), reply, inner_rx));
+                }
+            }
+            "browser_snapshot" | "browser_text" | "browser_fill" | "browser_click" | "browser_submit" => {
+                let expression = match name.as_str() {
+                    "browser_snapshot" => {
+                        let mut options = serde_json::Map::new();
+                        if let Some(selector) = text("selector") { options.insert("selector".into(), selector.into()); }
+                        if let Some(limit) = arguments.get("limit").and_then(serde_json::Value::as_u64) {
+                            options.insert("limit".into(), limit.min(500).into());
+                        }
+                        format!("__hullPage.snapshot({})", serde_json::Value::Object(options))
+                    }
+                    "browser_text" => match text("selector") {
+                        Some(selector) => format!("__hullPage.text({selector})"),
+                        None => String::from("__hullPage.text()"),
+                    },
+                    "browser_fill" => match (text("selector"), text("value")) {
+                        (Some(selector), Some(value)) => format!(
+                            "__hullPage.fill({},{})",
+                            serde_json::to_string(&selector).unwrap(),
+                            serde_json::to_string(&value).unwrap()
+                        ),
+                        _ => { let _ = reply.send(Err("selector and value are required".into())); return; }
+                    },
+                    "browser_click" | "browser_submit" => {
+                        let Some(selector) = text("selector") else {
+                            let _ = reply.send(Err("selector is required".into()));
+                            return;
+                        };
+                        format!("__hullPage.{}({})", if name == "browser_click" { "click" } else { "submit" }, serde_json::to_string(&selector).unwrap())
+                    }
+                    _ => unreachable!(),
+                };
+                let Some(javascript) = self.javascript.as_mut() else {
+                    let _ = reply.send(Err("page JavaScript is unavailable".into()));
+                    return;
+                };
+                // DOM actions need the same page-action postprocessing as eval.
+                let (inner_tx, inner_rx) = trueos::tokio::sync::oneshot::channel();
+                if javascript.evaluate_for_mcp(expression, inner_tx).is_err() {
+                    let _ = reply.send(Err("the active page realm is unavailable".into()));
+                    return;
+                }
+                self.pending_browser_actions.push_back((name, reply, inner_rx));
+            }
+            _ => { let _ = reply.send(Err("unknown Hull browser tool".into())); }
+        }
+    }
+
+    fn finish_browser_actions(&mut self) {
+        let mut ready = Vec::new();
+        let mut pending = VecDeque::new();
+        while let Some(mut action) = self.pending_browser_actions.pop_front() {
+            match action.2.try_recv() {
+                Ok(result) => ready.push((action.0, action.1, result)),
+                Err(trueos::tokio::sync::oneshot::error::TryRecvError::Empty) => pending.push_back(action),
+                Err(trueos::tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                    let _ = action.1.send(Err("page evaluation was lost".into()));
+                }
+            }
+        }
+        self.pending_browser_actions = pending;
+        for (name, reply, response) in ready {
+            let mut value = match response {
+                Ok(json) => serde_json::from_str::<serde_json::Value>(&json).unwrap_or(serde_json::Value::Null),
+                Err(error) => { let _ = reply.send(Err(error)); continue; }
+            };
+            if name == "browser_click" {
+                if let Some(url) = value.get("navigate").and_then(serde_json::Value::as_str).map(str::to_owned) {
+                    match shellio::page_url(&url) {
+                        Ok(url) => {
+                            if let Some(object) = value.as_object_mut() {
+                                object.insert("navigation".into(), serde_json::Value::String(url.clone()));
+                            }
+                            self.start_page(url);
+                        }
+                        Err(error) => { let _ = reply.send(Err(error.into())); continue; }
+                    }
+                } else if let Some(form) = value.get("submit").cloned() {
+                    match self.submit_basic_form(&form) {
+                        Ok(url) => {
+                            if let Some(object) = value.as_object_mut() {
+                                object.insert("navigation".into(), serde_json::Value::String(url));
+                            }
+                        }
+                        Err(error) => { if let Some(object) = value.as_object_mut() { object.insert("submit_error".into(), error.into()); } }
+                    }
+                }
+            } else if name == "browser_submit" {
+                match self.submit_basic_form(&value) {
+                    Ok(url) => value = serde_json::json!({"submitted":true,"navigation":url,"form":value}),
+                    Err(error) => { let _ = reply.send(Err(error)); continue; }
+                }
+            }
+            let _ = reply.send(Ok(value));
+        }
+    }
+
+    fn submit_basic_form(&mut self, form: &serde_json::Value) -> Result<String, String> {
+        let method = form.get("method").and_then(serde_json::Value::as_str).unwrap_or("get");
+        if !method.eq_ignore_ascii_case("get") {
+            return Err(format!("form method {method} is not supported by Hull's basic form bridge; only GET is available"));
+        }
+        let action = form.get("action").and_then(serde_json::Value::as_str).ok_or("form action is missing")?;
+        let mut url = shellio::page_url(action)?;
+        let mut parsed = url::Url::parse(&url).map_err(|error| error.to_string())?;
+        parsed.set_query(None);
+        let fields = form.get("fields").and_then(serde_json::Value::as_object);
+        if let Some(fields) = fields {
+            let mut pairs = url::form_urlencoded::Serializer::new(String::new());
+            for (key, value) in fields {
+                pairs.append_pair(key, value.as_str().unwrap_or_default());
+            }
+            parsed.set_query(Some(&pairs.finish()));
+        }
+        url = parsed.to_string();
+        self.start_page(url.clone());
+        Ok(url)
     }
 
     fn home(&mut self) -> bool {
@@ -641,6 +818,8 @@ impl ApplicationHandler for Hull {
             javascript.context_paste();
         }
         self.poll_javascript_input();
+        self.poll_browser_mcp();
+        self.finish_browser_actions();
         if let Some(javascript) = &mut self.javascript {
             let reports=javascript.poll();
             for message in self.video.poll(javascript) {
@@ -809,6 +988,13 @@ impl ApplicationHandler for Hull {
         if !self.layout_attempted && self.document.is_some() && !self.css.is_pending() {
             self.layout_attempted = true;
             self.css.freeze();
+            if let Some(javascript) = &self.javascript {
+                javascript.set_css_snapshot(self.css.snapshot(self.generation));
+            }
+            if let Some(javascript) = &mut self.javascript {
+                let (width, height) = self.viewport.extent();
+                javascript.update_viewport(width, height);
+            }
             let started = crate::execution::Instant::now();
             let result = layout::compute_for_render(
                 self.document.as_ref().unwrap(),
@@ -1280,6 +1466,27 @@ const START_PAGE_HTML: &str = r#"<!doctype html>
             return;
         }
     };
+    #[cfg(target_os = "trueos")]
+    {
+        let port = trueos::env::var("TRUEOS_HULL_MCP_PORT").ok().and_then(|value| value.parse::<u16>().ok());
+        let slot = trueos::env::var("TRUEOS_HULL_MCP_SLOT").ok();
+        let vm = trueos::env::var("TRUEOS_HULL_MCP_VM").ok().and_then(|value| value.parse::<u8>().ok());
+        if let (Some(port), Some(slot), Some(vm)) = (port, slot, vm) {
+            match browser_mcp::Service::start(port, slot, vm) {
+                Ok(service) => {
+                    crate::logging::log(
+                        logl::level::INFO,
+                        format_args!("hull: instance MCP enabled url=http://127.0.0.1:{port}/mcp"),
+                    );
+                    app.browser_mcp = Some(service);
+                }
+                Err(error) => crate::logging::log(
+                    logl::level::ERROR,
+                    format_args!("hull: instance MCP initialization failed: {error}"),
+                ),
+            }
+        }
+    }
     let result = EventLoop::new().and_then(|event_loop| event_loop.run_app(app));
     if let Err(error) = result {
         crate::logging::log(logl::level::ERROR, format_args!("hull: {error}"));

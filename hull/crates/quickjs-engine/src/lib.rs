@@ -55,6 +55,7 @@ impl Default for Limits {
 
 struct InterruptState {
     started: Instant,
+    deadline: Cell<Option<Instant>>,
 }
 
 const HOST_JSON_BYTES: usize = 1024 * 1024;
@@ -200,9 +201,16 @@ pub struct ConsoleBatch {
     pub messages: Vec<ConsoleMessage>,
     pub dropped: u64,
 }
-unsafe extern "C" fn interrupt(_runtime: *mut c_void, _opaque: *mut c_void) -> c_int {
-    // Deadline-budget interruption is disabled: page scripts run to completion.
-    0
+unsafe extern "C" fn interrupt(_runtime: *mut c_void, opaque: *mut c_void) -> c_int {
+    // Ordinary page scripts run to completion. An explicit host expression may
+    // install a deadline so an accidentally infinite MCP evaluation cannot
+    // wedge the browser lane.
+    let state = unsafe { &*opaque.cast::<InterruptState>() };
+    state
+        .deadline
+        .get()
+        .is_some_and(|deadline| Instant::now() >= deadline)
+        .into()
 }
 
 unsafe extern "C" {
@@ -280,6 +288,15 @@ unsafe extern "C" {
         origin: *const c_char,
         module: c_int,
     ) -> c_int;
+    fn hull_quickjs_eval_json(
+        engine: *mut c_void,
+        source: *const c_char,
+        length: usize,
+        origin: *const c_char,
+        output: *mut *mut c_char,
+        output_length: *mut usize,
+    ) -> c_int;
+    fn hull_quickjs_free_json(value: *mut c_char);
     fn hull_quickjs_bind_message_handler(engine: *mut c_void, global_name: *const c_char) -> c_int;
     fn hull_quickjs_dispatch_json(engine: *mut c_void, json: *const c_char, length: usize)
     -> c_int;
@@ -307,6 +324,7 @@ impl Engine {
         }
         let mut state = Box::new(InterruptState {
             started: Instant::now(),
+            deadline: Cell::new(None),
         });
         // SAFETY: the Box allocation stays stable for the entire native lifetime.
         let native = unsafe {
@@ -646,6 +664,55 @@ impl Engine {
         };
         self.finish_call(started, status)
     }
+    /// Evaluate one JavaScript expression and return its JSON result. The
+    /// result is bounded and is never converted back into executable source.
+    pub fn eval_json(&mut self, source: &[u8], origin: &str) -> Result<String, String> {
+        if source.len() > SOURCE_BYTES {
+            return Err("JavaScript source exceeds 4 MiB".into());
+        }
+        let origin = CString::new(origin).map_err(|_| "QuickJS origin contains a NUL byte")?;
+        let mut terminated = Vec::with_capacity(source.len() + 1);
+        terminated.extend_from_slice(source);
+        terminated.push(0);
+        let started = self.begin_call()?;
+        self.interrupt
+            .deadline
+            .set(Some(Instant::now() + Duration::from_millis(250)));
+        let mut output = core::ptr::null_mut();
+        let mut output_length = 0usize;
+        // SAFETY: the adapter owns the context and the output allocation is
+        // copied into Rust before being released through its matching free.
+        let status = unsafe {
+            hull_quickjs_eval_json(
+                self.native.as_ptr(),
+                terminated.as_ptr().cast(),
+                source.len(),
+                origin.as_ptr(),
+                &mut output,
+                &mut output_length,
+            )
+        };
+        self.interrupt.deadline.set(None);
+        if status == -2 {
+            return Err("JavaScript result exceeds 1 MiB".into());
+        }
+        if status < 0 {
+            return Err(self.exception(started));
+        }
+        if output.is_null() || output_length > HOST_JSON_BYTES {
+            if !output.is_null() {
+                // SAFETY: eval_json returned this allocation in the success case.
+                unsafe { hull_quickjs_free_json(output) };
+            }
+            return Err("JavaScript result exceeds 1 MiB".into());
+        }
+        // SAFETY: the adapter returned a live NUL-terminated UTF-8 JSON buffer.
+        let bytes = unsafe { core::slice::from_raw_parts(output.cast::<u8>(), output_length) };
+        let result = String::from_utf8(bytes.to_vec());
+        // SAFETY: this is the allocation returned by eval_json and copied above.
+        unsafe { hull_quickjs_free_json(output) };
+        result.map_err(|_| "JavaScript result is not UTF-8".into())
+    }
     /// Pin an explicitly installed global function as the native message receiver.
     /// The configurable global property is removed after validation, so later
     /// page assignments cannot replace the pinned transport. This method does
@@ -946,6 +1013,23 @@ mod tests {
     fn completion_values_are_not_stringified() {
         let mut engine = Engine::new().unwrap();
         engine.eval(b"({ toString() { throw Error('completion coerced'); }, [Symbol.toPrimitive]() { throw Error('completion coerced'); } })", "completion.js", false).unwrap();
+    }
+    #[test]
+    fn eval_json_returns_only_an_owned_bounded_value() {
+        let mut engine = Engine::new().unwrap();
+        assert_eq!(
+            engine.eval_json(b"({answer:40+2, nested:[1,'x',null]})", "value.js").unwrap(),
+            r#"{"answer":42,"nested":[1,"x",null]}"#
+        );
+        assert_eq!(engine.eval_json(b"undefined", "value.js").unwrap(), "null");
+        assert!(
+            engine
+                .eval_json(b"(()=>{throw Error('mcp failed')})()", "value.js")
+                .unwrap_err()
+                .contains("mcp failed")
+        );
+        assert!(engine.eval_json(b"for(;;){}", "loop.js").is_err());
+        assert_eq!(engine.eval_json(b"6*7", "recover.js").unwrap(), "42");
     }
     #[test]
     fn native_modules_without_imports_work_and_missing_imports_are_errors() {

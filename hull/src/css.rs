@@ -110,6 +110,28 @@ pub(super) struct CssSource {
     pub code: String,
 }
 
+/// Frozen CSS inputs that can be rehydrated by the JavaScript worker without
+/// network access, so geometry can answer for the live page tree.
+#[derive(Clone)]
+pub(super) struct CssSnapshot {
+    revision: u64,
+    sheets: Vec<(String, String)>,
+    roots: Vec<RootSnapshot>,
+    external_sheets: Vec<(String, usize)>,
+}
+
+#[derive(Clone)]
+enum RootSnapshot {
+    Embedded { index: usize, media: Option<String> },
+    External { url: String, media: Option<String> },
+}
+
+impl CssSnapshot {
+    pub(super) fn revision(&self) -> u64 {
+        self.revision
+    }
+}
+
 impl Css {
     pub fn parse_document(&mut self, document: &rp5::Document, page_url: &str) {
         self.started = Some(Instant::now());
@@ -415,6 +437,106 @@ impl Css {
         }
         self.source_bytes += len;
         true
+    }
+
+    pub(super) fn snapshot(&self, revision: u64) -> CssSnapshot {
+        let sheets = self
+            .sheets
+            .iter()
+            .map(|sheet| {
+                let origin = sheet.sources.first().cloned().unwrap_or_default();
+                let code = sheet
+                    .to_css(lightningcss::printer::PrinterOptions::default())
+                    .map(|result| result.code)
+                    .unwrap_or_default();
+                (origin, code)
+            })
+            .collect();
+        let roots = self
+            .roots
+            .iter()
+            .map(|root| {
+                let media = root.media.as_ref().map(media_css);
+                match &root.source {
+                    SheetReference::Embedded(index) => RootSnapshot::Embedded {
+                        index: *index,
+                        media,
+                    },
+                    SheetReference::External(url) => RootSnapshot::External {
+                        url: url.clone(),
+                        media,
+                    },
+                }
+            })
+            .collect();
+        CssSnapshot {
+            revision,
+            sheets,
+            roots,
+            external_sheets: self
+                .external_sheets
+                .iter()
+                .map(|(url, index)| (url.clone(), *index))
+                .collect(),
+        }
+    }
+
+    /// Rebuild a frozen layout-only CSS view inside the JavaScript worker.
+    pub(super) fn from_snapshot(snapshot: &CssSnapshot, document: &rp5::Document) -> Option<Self> {
+        let mut css = Self::default();
+        css.started = Some(Instant::now());
+        css.frozen = true;
+        for (origin, code) in &snapshot.sheets {
+            let style = StyleSheet::parse(
+                code,
+                ParserOptions {
+                    filename: origin.clone(),
+                    error_recovery: true,
+                    ..ParserOptions::default()
+                },
+            )
+            .ok()?
+            .into_owned();
+            css.add_sheet(style);
+        }
+        css.roots = snapshot
+            .roots
+            .iter()
+            .map(|root| match root {
+                RootSnapshot::Embedded { index, media } => RootStylesheet {
+                    source: SheetReference::Embedded(*index),
+                    media: media.as_deref().and_then(|value| parse_media(Some(value))),
+                },
+                RootSnapshot::External { url, media } => RootStylesheet {
+                    source: SheetReference::External(url.clone()),
+                    media: media.as_deref().and_then(|value| parse_media(Some(value))),
+                },
+            })
+            .collect();
+        for (url, index) in &snapshot.external_sheets {
+            css.external_sheets.insert(url.clone(), *index);
+        }
+        for (node, _) in document.nodes.iter().enumerate() {
+            let Some((_, _, attributes)) = document.element(node) else {
+                continue;
+            };
+            let Some(attribute) = attributes
+                .iter()
+                .find(|attribute| attribute.namespace.is_none() && attribute.name == "style")
+            else {
+                continue;
+            };
+            if let Ok(style) = StyleAttribute::parse(
+                &attribute.value,
+                ParserOptions {
+                    error_recovery: true,
+                    ..ParserOptions::default()
+                },
+            ) {
+                css.add_attribute(node, style.into_owned());
+            }
+        }
+        Some(css)
     }
 
     /// Layout uses the styles collected so far. Late CSS never moves an already
@@ -778,6 +900,17 @@ fn report_recoveries(
             "{context}: {suppressed} additional CSS parse warnings suppressed"
         ));
     }
+}
+
+fn media_css(media: &lightningcss::media_query::MediaList<'static>) -> String {
+    use lightningcss::traits::ToCss;
+    let mut output = String::new();
+    let mut printer = lightningcss::printer::Printer::new(
+        &mut output,
+        lightningcss::printer::PrinterOptions::default(),
+    );
+    let _ = media.to_css(&mut printer);
+    output
 }
 
 fn parse_media(value: Option<&str>) -> Option<lightningcss::media_query::MediaList<'static>> {

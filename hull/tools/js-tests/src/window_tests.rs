@@ -7,6 +7,7 @@ use hull_quickjs::Engine;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
+    time::{Duration, Instant},
 };
 
 fn content_metrics(frame_width: u32, frame_height: u32) -> WindowMetrics {
@@ -205,6 +206,86 @@ fn viewport_updates_drive_media_queries_and_resize_observers_from_one_state() {
             observed[0][3]!==1280 || observed[0][4]!==800)throw Error('resize observation');
     "#,
     );
+}
+
+#[test]
+fn geometry_bridge_lays_out_live_dom_and_resize_observer_uses_target_box() {
+    let document = rp5::parse(
+        r#"<style>#box { width: 300px; height: 120px; margin-left: 40px; margin-top: 20px; }</style>
+        <div id="box"></div>
+        <script>
+            window.box = document.getElementById('box');
+            new ResizeObserver(entries => {
+                const rect = entries[0].contentRect;
+                console.log(`RO ${Math.round(rect.width)} ${Math.round(rect.height)}`);
+            }).observe(box);
+        </script>"#,
+    );
+    let mut scripts = Scripts::default();
+    scripts.extract(&document, "https://fixture.test/geometry");
+    let mut runtime = Runtime::start().unwrap();
+    runtime.update_viewport(800, 600);
+    runtime.begin_page(1, "https://fixture.test/geometry", scripts.sources, document);
+    let started = Instant::now();
+    let frozen = loop {
+        runtime.poll();
+        if let Some(document) = runtime.take_initial_document(1) {
+            break document;
+        }
+        assert!(started.elapsed() < Duration::from_secs(2));
+        std::thread::yield_now();
+    };
+    let mut css = crate::css::Css::default();
+    css.parse_document(&frozen, "https://fixture.test/geometry");
+    css.freeze();
+    runtime.set_css_snapshot(css.snapshot(1));
+    runtime.update_viewport(800, 600);
+    let started = Instant::now();
+    let mut observed = false;
+    while started.elapsed() < Duration::from_secs(1) {
+        for report in runtime.poll() {
+            if let Report::Console { batch, .. } = report
+                && batch.messages.iter().any(|message| message.text == "RO 300 120")
+            {
+                observed = true;
+            }
+        }
+        if observed {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(observed, "ResizeObserver did not report the target box");
+    runtime
+        .execute_pasted(
+            r#"
+            const box = document.getElementById('box'), rect = box.getBoundingClientRect();
+            if (Math.round(rect.left) !== 40 || Math.round(rect.top) !== 20 || Math.round(rect.width) !== 300 || Math.round(rect.height) !== 120)
+                throw Error(`rect ${rect.left},${rect.top},${rect.width},${rect.height}`);
+            if (box.clientWidth !== 300 || box.offsetHeight !== 120) throw Error('dimensions');
+            box.scrollTop = 25;
+            if (box.scrollTop !== 25) throw Error('scrollTop');
+            box.style.height = '150px';
+            if (Math.round(box.getBoundingClientRect().height) !== 150) throw Error('geometry invalidation');
+            "#
+            .into(),
+        )
+        .unwrap();
+    let started = Instant::now();
+    let mut checked = false;
+    while started.elapsed() < Duration::from_secs(1) {
+        for report in runtime.poll() {
+            if let Report::Pasted { result, .. } = report {
+                assert!(result.is_ok(), "{result:?}");
+                checked = true;
+            }
+        }
+        if checked {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(checked, "geometry check did not run");
 }
 
 #[test]

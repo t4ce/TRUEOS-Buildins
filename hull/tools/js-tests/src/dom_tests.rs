@@ -207,6 +207,8 @@ fn boilerplate_helpers_cover_monaco_event_tree_css_escape_and_canvas_probes() {
         if (replacement.parentNode !== null) throw Error('remove');
         parent.replaceChildren('only');
         if (parent.firstChild.textContent !== 'only' || parent.childNodes.length !== 1) throw Error('replaceChildren');
+        parent.insertAdjacentHTML('beforeend', '<i>tail</i>');
+        if (parent.lastChild.tagName !== 'I' || parent.lastChild.textContent !== 'tail') throw Error('insertAdjacentHTML');
         if (CSS.escape('a b') !== 'a\\ b' || CSS.escape('1abc') !== '\\31 abc' || CSS.escape('-') !== '\\-') throw Error('CSS.escape');
         const pointer = new PointerEvent('pointerdown', {clientX:12, pointerId:7, pointerType:'mouse'});
         if (!(pointer instanceof MouseEvent) || !(pointer instanceof UIEvent) || pointer.clientX !== 12 || pointer.pointerId !== 7 || pointer.pointerType !== 'mouse') throw Error('pointer event');

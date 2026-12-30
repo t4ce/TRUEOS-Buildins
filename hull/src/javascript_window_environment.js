@@ -20,14 +20,21 @@ function applyWindowEnvironment(record) {
     }
     for (const observer of [...resizeObservers]) {
         if (!observer._targets.size) continue;
-        const entries = [...observer._targets].map(target => resizeEntry(target, width, height, ratio));
+        const entries = [...observer._targets].map(target => {
+            let rect = null;
+            try { rect = geometryRect(target); }
+            catch {}
+            if (!rect) rect = resizeRect({left:0, top:0, width, height});
+            return resizeEntry(target, rect, ratio);
+        });
         try { observer._callback(entries, observer); }
         catch (error) { globalThis.console?.error(String(error)); }
     }
 }
 
-function resizeRect(width, height) {
-    const rect = {x: 0, y: 0, width, height, top: 0, right: width, bottom: height, left: 0};
+function resizeRect(value) {
+    const left = +value.left || 0, top = +value.top || 0, width = +value.width || 0, height = +value.height || 0;
+    const rect = {x: left, y: top, width, height, top, right: left + width, bottom: top + height, left};
     rect.toJSON = function () {
         return {x: this.x, y: this.y, width: this.width, height: this.height,
             top: this.top, right: this.right, bottom: this.bottom, left: this.left};
@@ -35,7 +42,8 @@ function resizeRect(width, height) {
     return rect;
 }
 
-function resizeEntry(target, width, height, ratio) {
+function resizeEntry(target, rect, ratio) {
+    const width = rect.width, height = rect.height;
     const box = {inlineSize: width, blockSize: height};
     const physicalBox = {
         inlineSize: Math.round(width * ratio),
@@ -43,7 +51,7 @@ function resizeEntry(target, width, height, ratio) {
     };
     return {
         target,
-        contentRect: resizeRect(width, height),
+        contentRect: resizeRect(rect),
         contentBoxSize: [box],
         borderBoxSize: [box],
         devicePixelContentBoxSize: [physicalBox],
@@ -95,6 +103,13 @@ if (eventWindow !== null) {
         writable: true,
         configurable: true,
     });
+    for (const name of ['scrollX', 'scrollY', 'pageXOffset', 'pageYOffset']) {
+        Object.defineProperty(eventWindow, name, {
+            get() { return 0; },
+            enumerable: true,
+            configurable: true,
+        });
+    }
     for (const Constructor of [MediaQueryList, ResizeObserver]) {
         Object.defineProperty(Constructor.prototype, Symbol.toStringTag, {
             value: Constructor.name,

@@ -450,6 +450,48 @@ int hull_quickjs_eval(void *pointer, const char *source, size_t length,
     return 0;
 }
 
+int hull_quickjs_eval_json(void *pointer, const char *source, size_t length,
+                           const char *origin, char **output, size_t *output_length) {
+    HullQuickJs *engine = pointer;
+    *output = NULL;
+    *output_length = 0;
+    JS_UpdateStackTop(engine->runtime);
+    JSValue value = JS_Eval(engine->context, source, length, origin, JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(value)) return -1;
+    JSValue json = JS_JSONStringify(engine->context, value, JS_UNDEFINED, JS_UNDEFINED);
+    JS_FreeValue(engine->context, value);
+    if (JS_IsException(json)) return -1;
+    if (JS_IsUndefined(json)) {
+        static const char null_json[] = "null";
+        *output = malloc(sizeof(null_json));
+        if (!*output) { JS_FreeValue(engine->context, json); return -2; }
+        memcpy(*output, null_json, sizeof(null_json));
+        *output_length = sizeof(null_json) - 1;
+        JS_FreeValue(engine->context, json);
+        return 0;
+    }
+    size_t json_length = 0;
+    const char *json_text = JS_ToCStringLen(engine->context, &json_length, json);
+    JS_FreeValue(engine->context, json);
+    if (!json_text || json_length > 1048576) {
+        int status = json_text ? -2 : -1;
+        if (json_text) JS_FreeCString(engine->context, json_text);
+        return status;
+    }
+    char *result = malloc(json_length + 1);
+    if (!result) { JS_FreeCString(engine->context, json_text); return -2; }
+    memcpy(result, json_text, json_length);
+    result[json_length] = 0;
+    JS_FreeCString(engine->context, json_text);
+    *output = result;
+    *output_length = json_length;
+    return 0;
+}
+
+void hull_quickjs_free_json(char *value) {
+    free(value);
+}
+
 int hull_quickjs_bind_message_handler(void *pointer, const char *global_name) {
     HullQuickJs *engine = pointer;
     JSContext *context = engine->context;

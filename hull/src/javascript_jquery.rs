@@ -54,6 +54,8 @@ impl Adapter<'_> {
             style_locks:self.gateway.style_locks.clone(),
             timers:self.gateway.timers.clone(),
             media:self.gateway.media.clone(),
+            css_snapshot:self.gateway.css_snapshot.clone(),
+            geometry:Default::default(),
             cookies: self.gateway.cookies.clone(),
             document: self.gateway.document.clone(),
             current_script: self.gateway.current_script.clone(),

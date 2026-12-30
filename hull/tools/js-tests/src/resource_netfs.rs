@@ -67,6 +67,9 @@ pub fn fetch_bytes_happy_eyeballs(url: &[u8]) -> Result<u32, i32> {
         Ok(id)
     })
 }
+pub fn fetch_bytes(url: &[u8]) -> Result<u32, i32> {
+    fetch_bytes_happy_eyeballs(url)
+}
 pub fn fetch_bytes_with_referrer(url: &[u8], referrer: &[u8]) -> Result<u32, i32> {
     let referrer = std::str::from_utf8(referrer).map_err(|_| -1)?.to_owned();
     let id = fetch_bytes_happy_eyeballs(url)?;

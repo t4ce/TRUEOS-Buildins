@@ -7,13 +7,14 @@ use crate::execution::{Duration, Instant, Mutex};
 use hull_quickjs::{ConsoleBatch, Engine};
 use serde_json::{Value, json};
 use trueos::tokio::{
-    sync::{Notify, mpsc, watch},
+    sync::{Notify, mpsc, oneshot, watch},
     task::{self, LocalSet},
 };
 
 use crate::javascript_dom::{
-    self, SharedCurrentScript, SharedDocument, SharedWindowMetrics, WindowMetrics,
+    self, SharedCssSnapshot, SharedCurrentScript, SharedDocument, SharedWindowMetrics, WindowMetrics,
 };
+use crate::css::CssSnapshot;
 use crate::scripts::ScriptSource;
 #[path = "module_loader.rs"]
 pub(super) mod module_loader;
@@ -106,6 +107,12 @@ struct PastedScript {
     generation: u64,
     source: String,
 }
+struct McpEvaluation {
+    revision: u64,
+    generation: u64,
+    source: String,
+    reply: oneshot::Sender<Result<String, String>>,
+}
 
 // Only owned data crosses the native lane boundary. Rc DOM and QuickJS state
 // are constructed and destroyed exclusively inside that lane.
@@ -174,6 +181,7 @@ pub(super) struct Runtime {
     pages: watch::Sender<Option<Page>>,
     reports: mpsc::Receiver<Report>,
     input: mpsc::Sender<InputPacket>,
+    mcp: mpsc::Sender<McpEvaluation>,
     context: mpsc::Sender<ContextAction>,
     pasted: Arc<Mutex<VecDeque<PastedScript>>>,
     losses: watch::Sender<InputLoss>,
@@ -182,6 +190,7 @@ pub(super) struct Runtime {
     initial: Arc<Mutex<InitialRender>>,
     exhausted: Arc<AtomicU64>,
     window: Arc<Mutex<Option<WindowMetrics>>>,
+    css_snapshot: SharedCssSnapshot,
 }
 
 impl Runtime {
@@ -189,6 +198,7 @@ impl Runtime {
         let (pages, page_rx) = watch::channel(None);
         let (reports_tx, reports) = mpsc::channel(128);
         let (input, input_rx) = mpsc::channel(INPUT_CAPACITY);
+        let (mcp, mcp_rx) = mpsc::channel(8);
         let (context, context_rx) = mpsc::channel(16);
         let pasted = Arc::new(Mutex::new(VecDeque::new()));
         let (losses, loss_rx) = watch::channel(InputLoss::default());
@@ -198,6 +208,7 @@ impl Runtime {
         let stopped = Arc::new(AtomicBool::new(false));
         let published = Arc::new(Mutex::new(Published::default()));
         let window = Arc::new(Mutex::new(None));
+        let css_snapshot: SharedCssSnapshot = Arc::new(Mutex::new(None));
         let task = {
             let pasted = pasted.clone();
             let initial = initial.clone();
@@ -206,6 +217,7 @@ impl Runtime {
             let stopped = stopped.clone();
             let published = published.clone();
             let window = window.clone();
+            let css_snapshot = css_snapshot.clone();
             trueos::worker::spawn(move || {
                 let runtime = trueos::runtime::current_thread()
                     .build()
@@ -218,8 +230,8 @@ impl Runtime {
                 local.block_on(
                     &runtime,
                     Box::pin(worker(
-                        page_rx, reports_tx, input_rx, context_rx, loss_rx, pasted, initial, exhausted, wake,
-                        stopped, published, window,
+                        page_rx, reports_tx, input_rx, mcp_rx, context_rx, loss_rx, pasted, initial, exhausted, wake,
+                        stopped, published, window, css_snapshot,
                     )),
                 );
             })
@@ -231,6 +243,7 @@ impl Runtime {
             pages,
             reports,
             input,
+            mcp,
             context,
             pasted,
             losses,
@@ -242,7 +255,12 @@ impl Runtime {
             stopped,
             published,
             window,
+            css_snapshot,
         })
+    }
+
+    pub fn set_css_snapshot(&self, snapshot: CssSnapshot) {
+        *self.css_snapshot.lock().unwrap() = Some(snapshot);
     }
 
     /// Applies to subsequent pages. Production enables this; offline callers
@@ -420,6 +438,33 @@ impl Runtime {
         Ok(())
     }
 
+    /// Queue one isolated MCP evaluation in the active page realm. The reply
+    /// carries only a JSON value or an exception string back across the lane.
+    pub fn evaluate_for_mcp(
+        &mut self,
+        source: String,
+        reply: oneshot::Sender<Result<String, String>>,
+    ) -> Result<(), &'static str> {
+        if source.len() > 64 * 1024 {
+            let _ = reply.send(Err("JavaScript expression exceeds 64 KiB".into()));
+            return Err("expression exceeds 64 KiB");
+        }
+        let Some(page) = self.pages.borrow().clone() else {
+            let _ = reply.send(Err("load a page before evaluating JavaScript".into()));
+            return Err("no page is loaded");
+        };
+        self.mcp
+            .try_send(McpEvaluation {
+                revision: page.revision,
+                generation: page.generation,
+                source,
+                reply,
+            })
+            .map_err(|_| "MCP evaluation queue is unavailable")?;
+        self.wake.notify_one();
+        Ok(())
+    }
+
     /// Input is data only; it never creates a VM or authorizes page scripts.
     pub fn enqueue_input(&mut self, generation: u64, mut event: Value) -> EnqueueResult {
         if self.revision != 0 && self.exhausted.load(Ordering::Acquire) == self.revision {
@@ -514,6 +559,7 @@ async fn worker(
     mut pages: watch::Receiver<Option<Page>>,
     reports: mpsc::Sender<Report>,
     mut inputs: mpsc::Receiver<InputPacket>,
+    mut mcp: mpsc::Receiver<McpEvaluation>,
     mut contexts: mpsc::Receiver<ContextAction>,
     mut losses: watch::Receiver<InputLoss>,
     pasted: Arc<Mutex<VecDeque<PastedScript>>>,
@@ -523,6 +569,7 @@ async fn worker(
     stopped: Arc<AtomicBool>,
     published: Arc<Mutex<Published>>,
     window: Arc<Mutex<Option<WindowMetrics>>>,
+    css_snapshot: SharedCssSnapshot,
 ) {
     let _ = reports.try_send(Report::Online);
     let mut page: Option<LocalPage> = None;
@@ -555,7 +602,7 @@ async fn worker(
             publish(page, &published);
         }
         let runnable = page.as_ref().is_some_and(|page| page.active)
-            && page
+            && (page
                 .as_ref()
                 .is_none_or(|page| exhausted.load(Ordering::Acquire) != page.revision)
             && (engine
@@ -576,7 +623,8 @@ async fn worker(
                 || reset.is_some()
                 || page
                     .as_ref()
-                    .is_some_and(|page| page.media.borrow().receipt.is_some()));
+                    .is_some_and(|page| page.media.borrow().receipt.is_some()))
+                || !mcp.is_empty());
         let runnable = runnable || window_update.is_some();
         let mut delay = if runnable {
             Duration::ZERO
@@ -727,6 +775,7 @@ async fn worker(
                                 timers.clone(),
                                 Some(page.media.clone()),
                                 page.script_state.clone(),
+                                Some(css_snapshot.clone()),
                             )
                         } else {
                             javascript_dom::install_url_with_timers(&mut value, timers.clone())
@@ -857,6 +906,21 @@ async fn worker(
             }
             publish(page, &published);
             flush_console(engine, page.generation, &reports);
+            continue;
+        }
+        // Explicit MCP control remains available after a page exhausts its
+        // own script allowance; it still executes in this same realm.
+        if let Ok(evaluation) = mcp.try_recv() {
+            let result = if evaluation.revision == page.revision
+                && evaluation.generation == page.generation
+            {
+                engine.eval_json(evaluation.source.as_bytes(), "hull:mcp")
+            } else {
+                Err("page changed before the MCP evaluation ran".into())
+            };
+            publish(page, &published);
+            flush_console(engine, page.generation, &reports);
+            let _ = evaluation.reply.send(result);
             continue;
         }
         if engine.execution_budget_exhausted()

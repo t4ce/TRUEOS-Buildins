@@ -196,8 +196,10 @@ stays closed. A canvas `getContext('2d')` returns a bounded no-op context for
 feature probes and text metrics; it does not paint pixels. `UIEvent` and the
 common mouse, pointer, keyboard, focus, input, wheel, drag and clipboard event
 classes are JavaScript constructors over the existing Event target; trusted
-input translation remains a separate bridge. Geometry queries such as
-`getBoundingClientRect` and `getComputedStyle` are not fabricated by this layer.
+input translation remains a separate bridge. `getBoundingClientRect` and element
+dimensions read an actor-local Taffy layout built from the frozen CSS snapshot
+and the current live inline styles. `scrollTop`/`scrollLeft` retain page-managed
+state; overflow scroll extents and `getComputedStyle` are not yet bridged.
 
 Native jQuery accepts `$(function ($) { ... })` and `$(document).ready(fn)`.
 Callbacks use the existing DOM-ready signal, run asynchronously in Promise jobs,
@@ -215,9 +217,9 @@ reference density of 96 dpi, so one display metric drives native apps, the ruler
 and the browser viewport. `matchMedia` evaluates those viewport facts, and
 `MediaQueryList` changes and `ResizeObserver` callbacks are delivered by the
 same frame update that changes `innerWidth` and `innerHeight`. A ResizeObserver
-reports the UI4 frame content box; element-specific layout boxes arrive with the
-DOM geometry bridge. No guest callback executes synchronously in Winit's resize
-handler.
+reports the observed target's laid-out box when the geometry bridge is
+available, falling back to the viewport box only before layout data exists. No
+guest callback executes synchronously in Winit's resize handler.
 `window` keeps its identity; `self` and the inner dimensions have standard
 replaceable property behavior if page code assigns them.
 

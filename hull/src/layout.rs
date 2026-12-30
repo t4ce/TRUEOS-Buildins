@@ -61,6 +61,8 @@ pub(super) struct Export {
     /// Frozen content boxes. Image completion changes paint only.
     pub image_boxes: Vec<ImageBox>,
     pub link_boxes: Vec<LinkBox>,
+    /// Union of each node's laid-out fragments, in document coordinates.
+    pub node_rects: Vec<Option<[f32; 4]>>,
     /// Latest finite animation completion on the retained document timeline.
     pub animation_end_ms: Option<f32>,
 }
@@ -162,6 +164,15 @@ pub(super) fn compute_for_render(
     viewport: (u32, u32),
 ) -> Result<Export, LayoutError> {
     export(document, css, viewport, false, css.animation_time_ms())
+}
+
+/// Geometry bridge: lay out the live page tree without producing artifacts.
+pub(super) fn compute_geometry(
+    document: &Document,
+    css: &Css,
+    viewport: (u32, u32),
+) -> Result<Vec<Option<[f32; 4]>>, LayoutError> {
+    export(document, css, viewport, false, css.animation_time_ms()).map(|export| export.node_rects)
 }
 
 #[cfg(test)]
@@ -697,6 +708,13 @@ fn export(
                 .map(|child| (child, left, top)),
         );
     }
+    let node_rects = fragments
+        .iter()
+        .map(|fragments| {
+            BoxRect::bounds(fragments)
+                .map(|rect| [rect.left, rect.top, rect.width, rect.height])
+        })
+        .collect();
     phase("text-svg");
     let mut rows = Vec::new();
     let mut rectangles = Vec::new();
@@ -888,6 +906,7 @@ fn export(
         tooltip_runs,
         image_boxes,
         link_boxes,
+        node_rects,
         animation_end_ms,
     })
 }

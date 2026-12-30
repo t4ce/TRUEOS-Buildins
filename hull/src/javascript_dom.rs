@@ -2,6 +2,7 @@
 //! the document arena stays in Rust and preserves handles after detachment.
 use alloc::{string::{String, ToString}, vec::Vec, borrow::ToOwned, format, vec};
 use alloc::rc::Rc;
+use alloc::sync::Arc;
 use core::cell::{Cell, RefCell};
 
 use hull_quickjs::Engine;
@@ -26,6 +27,8 @@ pub(super) mod timers;
 pub(super) mod media;
 #[path = "javascript_range.rs"]
 mod range_api;
+#[path = "javascript_geometry.rs"]
+mod geometry;
 
 pub(super) fn install_url_with_timers(engine: &mut Engine, timers:Option<timers::SharedTimers>)->Result<(),String>{url_api::install_with_timers(engine,timers)}
 pub(super) fn install_url_only(engine: &mut Engine) -> Result<(), String> {
@@ -33,6 +36,7 @@ pub(super) fn install_url_only(engine: &mut Engine) -> Result<(), String> {
 }
 
 pub(super) type SharedDocument = Rc<RefCell<Document>>;
+pub(super) type SharedCssSnapshot = Arc<crate::execution::Mutex<Option<crate::css::CssSnapshot>>>;
 #[derive(Default)]
 pub(super) struct ScriptState {
     pub dirty: bool,
@@ -144,8 +148,9 @@ pub(super) fn install_for_page_with_cookies(
     timers:Option<timers::SharedTimers>,
     media:Option<media::SharedMedia>,
     script_state: SharedScriptState,
+    css_snapshot: Option<SharedCssSnapshot>,
 ) -> Result<(), String> {
-    install_gateway_with_scripts(engine, document, window, current_script, page_url, cookies,timers,media,script_state)
+    install_gateway_with_scripts(engine, document, window, current_script, page_url, cookies,timers,media,script_state,css_snapshot)
 }
 
 fn install_gateway(
@@ -158,12 +163,13 @@ fn install_gateway(
     timers:Option<timers::SharedTimers>,
     media:Option<media::SharedMedia>,
 ) -> Result<(), String> {
-    install_gateway_with_scripts(engine, document, window, current_script, page_url, cookies, timers, media, Default::default())
+    install_gateway_with_scripts(engine, document, window, current_script, page_url, cookies, timers, media, Default::default(), None)
 }
 fn install_gateway_with_scripts(
     engine: &mut Engine, document: SharedDocument, window: Option<SharedWindowMetrics>,
     current_script: SharedCurrentScript, page_url: &str, cookies: cookies::SharedCookies,
     timers: Option<timers::SharedTimers>, media: Option<media::SharedMedia>, script_state: SharedScriptState,
+    css_snapshot: Option<SharedCssSnapshot>,
 ) -> Result<(), String> {
     let initial_nodes = document.borrow().nodes.len();
     let root = document.borrow().root;
@@ -178,6 +184,8 @@ fn install_gateway_with_scripts(
         timers,
         media,
         script_state,
+        css_snapshot,
+        geometry: Default::default(),
         style_locks:Default::default(),
         initial_nodes,
         mutation_bytes: 0,
@@ -203,6 +211,10 @@ fn install_gateway_with_scripts(
         .replace(
             "/* HULL_INPUT_EVENTS */",
             include_str!("javascript_events.js"),
+        )
+        .replace(
+            "/* HULL_PAGE_API */",
+            include_str!("javascript_page_api.js"),
         )
         .replace(
             "/* HULL_NATIVE_JQUERY */",
@@ -268,6 +280,8 @@ struct Gateway {
     style_locks:style::Locks,
     timers:Option<timers::SharedTimers>,
     media:Option<media::SharedMedia>,
+    css_snapshot: Option<SharedCssSnapshot>,
+    geometry: geometry::GeometryState,
     cookies: cookies::SharedCookies,
     document: SharedDocument,
     window: Option<SharedWindowMetrics>,
@@ -321,6 +335,15 @@ impl Gateway {
                 .unwrap_or_default()
         } else { vec![] };
         let result = self.call_inner(request);
+        if result.is_ok()
+            && matches!(
+                request.get(0).and_then(Value::as_str),
+                Some("create" | "createNS" | "appendChild" | "insertBefore" | "removeChild"
+                    | "clone" | "set" | "attribute" | "style" | "innerHTML")
+            )
+        {
+            self.geometry.invalidate();
+        }
         if result.is_ok() && matches!(request.get(0).and_then(Value::as_str), Some("appendChild"|"insertBefore"|"set"|"attribute"|"innerHTML")) {
             self.script_state.borrow_mut().dirty = true;
         }
@@ -412,6 +435,20 @@ impl Gateway {
                 return Err(failure("NotSupportedError", "No viewport environment"));
             };
             return Ok(json!(media_matches(query, window.get())));
+        }
+        if operation == "geometry" {
+            let node = args
+                .get(1)
+                .and_then(Value::as_u64)
+                .and_then(|id| usize::try_from(id).ok())
+                .filter(|&id| id < self.document.borrow().nodes.len())
+                .ok_or_else(|| failure("TypeError", "Invalid node handle"))?;
+            return Ok(json!(self.geometry.rect(
+                &self.document,
+                &self.css_snapshot,
+                &self.window,
+                node,
+            )));
         }
         let id = args
             .get(1)
