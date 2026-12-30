@@ -195,6 +195,7 @@ fn install_gateway_with_scripts(
         .replace("/* HULL_COOKIES */", include_str!("javascript_cookies.js"))
         .replace("/* HULL_STYLE */", include_str!("javascript_style.js"))
         .replace("/* HULL_MEDIA */", include_str!("javascript_media.js"))
+        .replace("/* HULL_DOM_COMPAT */", include_str!("javascript_dom_compat.js"))
         .replace(
             "/* HULL_DOM_EVENTS */",
             include_str!("javascript_event_target.js"),
@@ -455,7 +456,7 @@ impl Gateway {
         }
         if matches!(
             operation,
-            "create" | "appendChild" | "insertBefore" | "removeChild" | "clone"
+            "create" | "createNS" | "appendChild" | "insertBefore" | "removeChild" | "clone"
         ) {
             return mutation::call(self, operation, id, args);
         }

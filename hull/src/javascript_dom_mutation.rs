@@ -81,15 +81,22 @@ pub(super) fn call(
             args.get(2).and_then(Value::as_bool).unwrap_or(false),
         );
     }
-    if operation == "create" {
+    if operation == "create" || operation == "createNS" {
         if !matches!(gateway.document.borrow().nodes[id].kind, NodeKind::Document) {
             return Err(failure("TypeError", "Expected a Document"));
         }
-        let kind = input(args, 2)?;
-        let value = if kind == "fragment" {
-            ""
+        let (kind, value, namespace) = if operation == "createNS" {
+            let namespace = match input(args, 2)? {
+                "http://www.w3.org/1999/xhtml" => Namespace::Html,
+                "http://www.w3.org/2000/svg" => Namespace::Svg,
+                "http://www.w3.org/1998/Math/MathML" => Namespace::MathMl,
+                _ => return Err(failure("NotSupportedError", "Unsupported element namespace")),
+            };
+            ("element", input(args, 3)?, namespace)
         } else {
-            input(args, 3)?
+            let kind = input(args, 2)?;
+            let value = if kind == "fragment" { "" } else { input(args, 3)? };
+            (kind, value, Namespace::Html)
         };
         if value.len() > MAX_STRING_BYTES {
             return Err(failure("QuotaExceededError", "DOM string budget exceeded"));
@@ -102,10 +109,13 @@ pub(super) fn call(
                         "Invalid element local name",
                     ));
                 }
-                let name = value.to_ascii_lowercase();
+                let name = match namespace {
+                    Namespace::Html => value.to_ascii_lowercase(),
+                    _ => value.to_owned(),
+                };
                 NodeKind::Element {
                     name,
-                    namespace: Namespace::Html,
+                    namespace,
                     attrs: Vec::new(),
                     template_content: None,
                 }

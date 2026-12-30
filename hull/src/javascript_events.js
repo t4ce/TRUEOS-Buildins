@@ -80,6 +80,20 @@
     }
     define(page,'clearTimeout',{value:clear,writable:true,configurable:true});
     define(page,'clearInterval',{value:clear,writable:true,configurable:true});
+    let nextFrame=1;
+    const frames=new Map();
+    define(page,'requestAnimationFrame',{value:function(callback){
+        if(typeof callback!=='function')throw new TypeError('requestAnimationFrame requires a callback');
+        const frame=nextFrame++;
+        const timer=call(['set',16]);
+        if(!timer){const error=new Error('Pending timer quota exceeded');error.name='QuotaExceededError';throw error;}
+        callbacks.set(timer,{callback:function(){frames.delete(frame);return apply(callback,page,[performance.now()]);},args:[],repeating:false,delay:16,nesting:1});
+        frames.set(frame,timer);return frame;
+    },writable:true,configurable:true});
+    define(page,'cancelAnimationFrame',{value:function(frame){
+        frame=(+frame)>>>0;const timer=frames.get(frame);if(timer===undefined)return;
+        frames.delete(frame);callbacks.delete(timer);call(['clear',timer]);
+    },writable:true,configurable:true});
     define(page,'__hullInputReceive',{configurable:true,value:function(record){
         if(record.kind!=='__hull_timer')return receiver(record);
         const timer=callbacks.get(record.id);if(!timer)return;
