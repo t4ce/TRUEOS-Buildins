@@ -40,7 +40,7 @@ KERNEL_OVERLAYS = {"crc32fast", "futures-util", "http", "http-body", "httpdate",
 # these entries complete the catalog for package metadata, workspaces, and the
 # shared kernel/Blueprint crates which built-ins consume directly.
 LOCAL_DEPENDENCY_SOURCES = {
-    "infer": ("kernel", "vendor/infer/Cargo.toml"),
+    "infer": ("v", "vendor/infer/Cargo.toml"),
     "sunset": ("kernel", "vendor/sunset/Cargo.toml"),
     "trueos-io": ("kernel", "crates/trueos-io/Cargo.toml"),
     "o1ui5": ("kernel", "crates/o1ui5/Cargo.toml"),
@@ -271,6 +271,7 @@ def patches(kernel: Path):
         "buildins": ROOT,
         "kernel": kernel,
         "blueprints": kernel.parent / "TRUEOS-Blueprints",
+        "v": kernel.parent / "TRUEOS-V",
     }
     for package, (repository, relative) in LOCAL_DEPENDENCY_SOURCES.items():
         manifest = repositories[repository] / relative
@@ -487,7 +488,7 @@ def input_roots(kernel: Path):
     names = json.loads((ROOT / "buildins.json").read_text())["buildins"]
     return [ROOT / "buildins.json", ROOT / "tools", ROOT / "vendor", *(ROOT / name for name in names),
             *(kernel / "crates" / name for name in ("trueos-io", "trueos-fs", "trueos-crypto")),
-            kernel / "vendor/infer", kernel.parent / "TRUEOS-V/src/bp_abi.rs", kernel.parent / "TRUEOS-V/src/worker_abi.rs",
+            kernel.parent / "TRUEOS-V/vendor/infer", kernel.parent / "TRUEOS-V/src/bp_abi.rs", kernel.parent / "TRUEOS-V/src/worker_abi.rs",
             kernel / "src/hv/blueprint/blueprint.rs", kernel / "src/hv/blueprint/prebind.rs", kernel / "src/unix_compat.rs",
             kernel / "tools/appdb-seed",
             kernel.parent / "TRUEOS-Blueprints/appbundle.json",

@@ -696,6 +696,10 @@ class SharedKernelSources(unittest.TestCase):
                                  ("trueos-redb", "0.1.0"),
                                  ("winit", "0.31.0-beta.3")):
             self.assertIn((package, version), overlays)
+        self.assertEqual(
+            overlays[("infer", "0.22.0-trueos.1")],
+            kernel.parent / "TRUEOS-V/vendor/infer",
+        )
         for name in json.loads((build.ROOT / "buildins.json").read_text())["buildins"]:
             manifest, _, _, _, doc = build.settings(name)
             build.validate_dependency_alignment(name, manifest, doc, packages)
