@@ -1,4 +1,6 @@
 //! One-shot CSS parsing. HTML extraction stays in rp5; CSS syntax belongs to Lightning CSS.
+#[cfg(target_os = "trueos")]
+use num_traits::Float;
 #[cfg(test)]
 use alloc::format;
 use alloc::{string::{String, ToString}, vec::Vec, borrow::ToOwned, vec};
@@ -31,9 +33,57 @@ pub(super) struct Css {
     pub sources: Vec<CssSource>,
     pub roots: Vec<RootStylesheet>,
     pub external_sheets: HashMap<String, usize>,
+    keyframes: HashMap<String, Keyframes>,
     started: Option<Instant>,
     source_bytes: usize,
     frozen: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum ClipLength {
+    Percent(f32),
+    Px(f32),
+}
+
+impl ClipLength {
+    pub(super) fn resolve(self, reference: f32) -> f32 {
+        match self {
+            Self::Percent(value) => reference * value / 100.0,
+            Self::Px(value) => value,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct ClipInset {
+    pub top: ClipLength,
+    pub right: ClipLength,
+    pub bottom: ClipLength,
+    pub left: ClipLength,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum ClipValue {
+    None,
+    Inset(ClipInset),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PaintSample {
+    pub opacity: Option<f32>,
+    pub clip_path: Option<ClipValue>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct PaintKeyframe {
+    offset: f32,
+    opacity: Option<f32>,
+    clip_path: Option<ClipValue>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Keyframes {
+    frames: Vec<PaintKeyframe>,
 }
 
 const MAX_STYLESHEETS: usize = 16;
@@ -186,8 +236,84 @@ impl Css {
             &sheet.rules.0,
             sheet.sources.first().map(String::as_str).unwrap_or(""),
         ));
+        collect_keyframes(&sheet.rules.0, &mut self.keyframes);
         self.sheets.push(sheet);
         index
+    }
+
+    pub(super) fn animation_time_ms(&self) -> f32 {
+        self.started
+            .map(|started| started.elapsed().as_millis() as f32)
+            .unwrap_or(f32::INFINITY)
+    }
+
+    pub(super) fn has_paint_animation(&self, name: &str) -> bool {
+        self.keyframes.get(name).is_some_and(|keyframes| {
+            keyframes
+                .frames
+                .iter()
+                .any(|frame| frame.opacity.is_some() || frame.clip_path.is_some())
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn sample_animation(
+        &self,
+        name: &str,
+        time_ms: f32,
+        duration_ms: f32,
+        delay_ms: f32,
+        timing: &lightningcss::values::easing::EasingFunction,
+        iterations: Option<f32>,
+        direction: &lightningcss::properties::animation::AnimationDirection,
+        fill_backwards: bool,
+        fill_forwards: bool,
+        base_opacity: f32,
+        base_clip: ClipValue,
+    ) -> Option<PaintSample> {
+        use lightningcss::properties::animation::AnimationDirection;
+
+        let keyframes = self.keyframes.get(name)?;
+        if keyframes.frames.is_empty() || !duration_ms.is_finite() || duration_ms <= 0.0 {
+            return None;
+        }
+        let local_time = time_ms - delay_ms;
+        let total = iterations.unwrap_or(f32::INFINITY) * duration_ms;
+        let (iteration, within) = if local_time < 0.0 {
+            if !fill_backwards {
+                return None;
+            }
+            (0.0, 0.0)
+        } else if local_time >= total {
+            if !fill_forwards || !total.is_finite() {
+                return None;
+            }
+            let count = iterations.unwrap_or(1.0);
+            let whole = count.floor();
+            let fraction = count - whole;
+            if fraction > 0.0 {
+                (whole, fraction)
+            } else {
+                ((whole - 1.0).max(0.0), 1.0)
+            }
+        } else {
+            let iteration = (local_time / duration_ms).floor();
+            (iteration, local_time / duration_ms - iteration)
+        };
+        let reverse = match direction {
+            AnimationDirection::Normal => false,
+            AnimationDirection::Reverse => true,
+            AnimationDirection::Alternate => (iteration as i64) & 1 != 0,
+            AnimationDirection::AlternateReverse => (iteration as i64) & 1 == 0,
+        };
+        let progress = if reverse { 1.0 - within } else { within };
+        Some(sample_paint(
+            &keyframes.frames,
+            progress.clamp(0.0, 1.0),
+            timing,
+            base_opacity,
+            base_clip,
+        ))
     }
 
     pub fn add_attribute(&mut self, node: rp5::NodeId, style: StyleAttribute<'static>) {
@@ -316,6 +442,240 @@ impl Drop for Css {
             let _ = netfs::fetch_bytes_discard(operation);
         }
     }
+}
+
+fn collect_keyframes(
+    rules: &[lightningcss::rules::CssRule<'static>],
+    animations: &mut HashMap<String, Keyframes>,
+) {
+    use lightningcss::properties::Property;
+    use lightningcss::rules::CssRule;
+    use lightningcss::rules::keyframes::{KeyframeSelector, KeyframesName};
+
+    for rule in rules {
+        match rule {
+            CssRule::Keyframes(rule) => {
+                let name = match &rule.name {
+                    KeyframesName::Ident(name) => name.0.as_ref(),
+                    KeyframesName::Custom(name) => name.as_ref(),
+                };
+                let mut frames = Vec::new();
+                for keyframe in &rule.keyframes {
+                    for selector in &keyframe.selectors {
+                        let offset = match selector {
+                            KeyframeSelector::From => 0.0,
+                            KeyframeSelector::To => 1.0,
+                            KeyframeSelector::Percentage(value) => value.0 as f32,
+                            KeyframeSelector::TimelineRangePercentage(_) => continue,
+                        };
+                        let mut frame = PaintKeyframe {
+                            offset: offset.clamp(0.0, 1.0),
+                            ..PaintKeyframe::default()
+                        };
+                        for property in &keyframe.declarations.declarations {
+                            match property {
+                                Property::Opacity(value) => frame.opacity = Some(value.0 as f32),
+                                Property::ClipPath(value, _) => {
+                                    frame.clip_path = Some(clip_value(value));
+                                }
+                                _ => {}
+                            }
+                        }
+                        if let Some(existing) = frames
+                            .iter_mut()
+                            .find(|existing| existing.offset == frame.offset)
+                        {
+                            if frame.opacity.is_some() {
+                                existing.opacity = frame.opacity;
+                            }
+                            if frame.clip_path.is_some() {
+                                existing.clip_path = frame.clip_path;
+                            }
+                        } else {
+                            frames.push(frame);
+                        }
+                    }
+                }
+                frames.sort_by(|a, b| a.offset.total_cmp(&b.offset));
+                // Later definitions win, matching document stylesheet order.
+                animations.insert(name.to_owned(), Keyframes { frames });
+            }
+            CssRule::Media(rule) => collect_keyframes(&rule.rules.0, animations),
+            CssRule::Supports(rule) => collect_keyframes(&rule.rules.0, animations),
+            CssRule::LayerBlock(rule) => collect_keyframes(&rule.rules.0, animations),
+            _ => {}
+        }
+    }
+}
+
+pub(super) fn clip_value(value: &lightningcss::properties::masking::ClipPath<'_>) -> ClipValue {
+    use lightningcss::properties::masking::ClipPath;
+    use lightningcss::values::shape::BasicShape;
+
+    let ClipPath::Shape { shape, .. } = value else {
+        return ClipValue::None;
+    };
+    let BasicShape::Inset(inset) = shape.as_ref() else {
+        return ClipValue::None;
+    };
+    let edge = |value: &lightningcss::values::length::LengthPercentage| {
+        use lightningcss::values::length::LengthValue;
+        use lightningcss::values::percentage::DimensionPercentage;
+        match value {
+            DimensionPercentage::Percentage(value) => Some(ClipLength::Percent(value.0 as f32)),
+            DimensionPercentage::Dimension(LengthValue::Px(value)) => {
+                Some(ClipLength::Px(*value as f32))
+            }
+            _ => None,
+        }
+    };
+    let (Some(top), Some(right), Some(bottom), Some(left)) = (
+        edge(&inset.rect.0),
+        edge(&inset.rect.1),
+        edge(&inset.rect.2),
+        edge(&inset.rect.3),
+    ) else {
+        return ClipValue::None;
+    };
+    ClipValue::Inset(ClipInset {
+        top,
+        right,
+        bottom,
+        left,
+    })
+}
+
+fn sample_paint(
+    frames: &[PaintKeyframe],
+    progress: f32,
+    timing: &lightningcss::values::easing::EasingFunction,
+    base_opacity: f32,
+    base_clip: ClipValue,
+) -> PaintSample {
+    PaintSample {
+        opacity: sample_channel(
+            frames,
+            progress,
+            timing,
+            base_opacity,
+            |frame| frame.opacity,
+            |from, to, t| from + (to - from) * t,
+        )
+        .map(|value| value.clamp(0.0, 1.0)),
+        clip_path: sample_channel(
+            frames,
+            progress,
+            timing,
+            base_clip,
+            |frame| frame.clip_path,
+            interpolate_clip,
+        ),
+    }
+}
+
+fn sample_channel<T: Copy>(
+    frames: &[PaintKeyframe],
+    progress: f32,
+    timing: &lightningcss::values::easing::EasingFunction,
+    base: T,
+    value: impl Fn(&PaintKeyframe) -> Option<T>,
+    interpolate: impl Fn(T, T, f32) -> T,
+) -> Option<T> {
+    let mut previous_offset = 0.0_f32;
+    let mut previous = base;
+    for frame in frames {
+        let Some(next) = value(frame) else {
+            continue;
+        };
+        if frame.offset <= progress {
+            previous_offset = frame.offset;
+            previous = next;
+            continue;
+        }
+        let span = frame.offset - previous_offset;
+        let local = if span > 0.0 {
+            (progress - previous_offset) / span
+        } else {
+            1.0
+        };
+        return Some(interpolate(previous, next, ease(timing, local.clamp(0.0, 1.0))));
+    }
+    if progress >= 1.0 {
+        Some(previous)
+    } else {
+        let span = 1.0 - previous_offset;
+        let local = if span > 0.0 {
+            (progress - previous_offset) / span
+        } else {
+            1.0
+        };
+        Some(interpolate(previous, base, ease(timing, local.clamp(0.0, 1.0))))
+    }
+}
+
+fn interpolate_clip(from: ClipValue, to: ClipValue, progress: f32) -> ClipValue {
+    let (ClipValue::Inset(from), ClipValue::Inset(to)) = (from, to) else {
+        return if progress < 0.5 { from } else { to };
+    };
+    let edge = |from: ClipLength, to: ClipLength| match (from, to) {
+        (ClipLength::Percent(from), ClipLength::Percent(to)) => {
+            Some(ClipLength::Percent(from + (to - from) * progress))
+        }
+        (ClipLength::Px(from), ClipLength::Px(to)) => {
+            Some(ClipLength::Px(from + (to - from) * progress))
+        }
+        _ => None,
+    };
+    let (Some(top), Some(right), Some(bottom), Some(left)) = (
+        edge(from.top, to.top),
+        edge(from.right, to.right),
+        edge(from.bottom, to.bottom),
+        edge(from.left, to.left),
+    ) else {
+        return if progress < 0.5 { ClipValue::Inset(from) } else { ClipValue::Inset(to) };
+    };
+    ClipValue::Inset(ClipInset {
+        top,
+        right,
+        bottom,
+        left,
+    })
+}
+
+fn ease(function: &lightningcss::values::easing::EasingFunction, progress: f32) -> f32 {
+    use lightningcss::values::easing::EasingFunction;
+    match function {
+        EasingFunction::Linear => progress,
+        EasingFunction::Ease => cubic_bezier(0.25, 0.1, 0.25, 1.0, progress),
+        EasingFunction::EaseIn => cubic_bezier(0.42, 0.0, 1.0, 1.0, progress),
+        EasingFunction::EaseOut => cubic_bezier(0.0, 0.0, 0.58, 1.0, progress),
+        EasingFunction::EaseInOut => cubic_bezier(0.42, 0.0, 0.58, 1.0, progress),
+        EasingFunction::CubicBezier { x1, y1, x2, y2 } => {
+            cubic_bezier(*x1 as f32, *y1 as f32, *x2 as f32, *y2 as f32, progress)
+        }
+        EasingFunction::Steps { count, .. } => {
+            let count = (*count).max(1) as f32;
+            ((progress * count).floor() / count).clamp(0.0, 1.0)
+        }
+    }
+}
+
+fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
+    let point = |t: f32, p1: f32, p2: f32| {
+        let inverse = 1.0 - t;
+        3.0 * inverse * inverse * t * p1 + 3.0 * inverse * t * t * p2 + t * t * t
+    };
+    let mut low = 0.0_f32;
+    let mut high = 1.0_f32;
+    for _ in 0..16 {
+        let middle = (low + high) * 0.5;
+        if point(middle, x1, x2) < x {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    point((low + high) * 0.5, y1, y2).clamp(0.0, 1.0)
 }
 
 fn attribute<'a>(attrs: &'a [rp5::Attribute], name: &str) -> Option<&'a str> {

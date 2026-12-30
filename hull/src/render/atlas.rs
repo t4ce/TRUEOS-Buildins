@@ -89,14 +89,6 @@ fn size_q8(size_px: f32) -> u32 {
     (size_px.max(1.0) * 256.0).round() as u32
 }
 
-fn atlas_character(character: char) -> char {
-    if character.is_whitespace() || !character.is_ascii() {
-        '?'
-    } else {
-        character
-    }
-}
-
 impl RenderAtlas {
     fn new() -> Self {
         Self {
@@ -121,7 +113,7 @@ impl RenderAtlas {
                 if character.is_whitespace() {
                     continue;
                 }
-                let wanted = atlas_character(character);
+                let wanted = character;
                 if !demands.contains(&(size, wanted)) {
                     demands.push((size, wanted));
                 }
@@ -353,10 +345,9 @@ impl RenderAtlas {
     }
 
     pub(crate) fn tile(&self, requested_q8: u32, character: char) -> Option<AtlasRegion> {
-        let wanted = atlas_character(character);
         self.glyphs
             .iter()
-            .find(|entry| entry.requested_q8 == requested_q8 && entry.character == wanted)
+            .find(|entry| entry.requested_q8 == requested_q8 && entry.character == character)
             .map(|entry| entry.region)
     }
 

@@ -727,6 +727,18 @@ impl ApplicationHandler for Hull {
             self.start_page(self.page_url.clone());
         }
         self.css.poll_downloads();
+        if self.layout_attempted
+            && self.layout_export.as_ref().is_some_and(|layout| {
+                layout
+                    .animation_end_ms
+                    .is_some_and(|end| self.css.animation_time_ms() < end)
+            })
+        {
+            // Paint-only CSS keyframes share the retained DOM. The next pass
+            // changes only the animated shingles' color and clipping, just
+            // like the viewport pass used by scrolling.
+            self.layout_attempted = false;
+        }
         // Images and persistence can only begin after this navigation's initial
         // layout and text have successfully published. Neither gates navigation.
         if self.images.poll() {

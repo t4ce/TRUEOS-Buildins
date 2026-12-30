@@ -122,6 +122,13 @@ pub(crate) fn from_layout(
                 advance,
                 height,
             ];
+            let rect = match run.clip {
+                Some(clip) => match intersect_rect(rect, clip) {
+                    Some(rect) => rect,
+                    None => continue,
+                },
+                None => rect,
+            };
             let Some((clipped, uv)) = viewport.clip_image(rect) else {
                 continue;
             };
@@ -148,6 +155,14 @@ pub(crate) fn from_layout(
     }
 
     scene
+}
+
+fn intersect_rect(a: [f32; 4], b: [f32; 4]) -> Option<[f32; 4]> {
+    let left = a[0].max(b[0]);
+    let top = a[1].max(b[1]);
+    let right = (a[0] + a[2]).min(b[0] + b[2]);
+    let bottom = (a[1] + a[3]).min(b[1] + b[3]);
+    (right > left && bottom > top).then_some([left, top, right - left, bottom - top])
 }
 
 fn clipped_region(uv: [f32; 4], region: AtlasRegion) -> AtlasRegion {

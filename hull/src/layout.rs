@@ -2,7 +2,7 @@
 #[cfg(target_os = "trueos")]
 use num_traits::Float;
 use alloc::{string::{String, ToString}, vec::Vec, borrow::ToOwned, format, vec};
-use super::css::Css;
+use super::css::{ClipInset, ClipValue, Css};
 use crate::selectors::{MatchDom, matches_components};
 #[path = "custom_properties.rs"]
 mod custom_properties;
@@ -59,6 +59,8 @@ pub(super) struct Export {
     /// Frozen content boxes. Image completion changes paint only.
     pub image_boxes: Vec<ImageBox>,
     pub link_boxes: Vec<LinkBox>,
+    /// Latest finite animation completion on the retained document timeline.
+    pub animation_end_ms: Option<f32>,
 }
 
 /// One uniform native line loop per diagnostic element bounding box.
@@ -123,6 +125,7 @@ pub(super) struct TextRun {
     pub size_px: f32,
     pub advance_px: f32,
     pub color: [u8; 4],
+    pub clip: Option<[f32; 4]>,
 }
 
 // Host sandbox and layout tests read the diagnostic JSON; the device build renders with compute_for_render.
@@ -132,7 +135,7 @@ pub(super) fn compute(
     css: &Css,
     viewport: (u32, u32),
 ) -> Result<Export, LayoutError> {
-    export(document, css, viewport, true)
+    export(document, css, viewport, true, f32::INFINITY)
 }
 
 /// Render path: skips the diagnostic JSON, which only the host sandbox reads.
@@ -141,7 +144,17 @@ pub(super) fn compute_for_render(
     css: &Css,
     viewport: (u32, u32),
 ) -> Result<Export, LayoutError> {
-    export(document, css, viewport, false)
+    export(document, css, viewport, false, css.animation_time_ms())
+}
+
+#[cfg(test)]
+pub(super) fn compute_at(
+    document: &Document,
+    css: &Css,
+    viewport: (u32, u32),
+    animation_time_ms: f32,
+) -> Result<Export, LayoutError> {
+    export(document, css, viewport, false, animation_time_ms)
 }
 
 fn export(
@@ -149,6 +162,7 @@ fn export(
     css: &Css,
     viewport: (u32, u32),
     diagnostics: bool,
+    animation_time_ms: f32,
 ) -> Result<Export, LayoutError> {
     let started = crate::execution::Instant::now();
     let mut phase_started = started;
@@ -188,6 +202,7 @@ fn export(
     let mut text_metrics = vec![TextMetrics::default(); document.nodes.len()];
     let mut variables = vec![Variables::default(); document.nodes.len()];
     let mut root_font_size = DEFAULT_FONT_SIZE;
+    let mut animation_end_ms = None;
     phase("setup");
     let mut pending = vec![document.root];
     while let Some(id) = pending.pop() {
@@ -271,6 +286,8 @@ fn export(
                     context,
                     &mut inline[id],
                     &mut contents[id],
+                    animation_time_ms,
+                    &mut animation_end_ms,
                 );
                 if name == "img" {
                     image_style(&mut style, attrs, viewport);
@@ -534,6 +551,13 @@ fn export(
                     {
                         continue;
                     }
+                    let clip = match context.metrics.clip {
+                        Some(clip) => match clip_rect(clip, &fragments) {
+                            Some(rect) => Some(rect),
+                            None => continue,
+                        },
+                        None => None,
+                    };
                     let line_height = context.metrics.line_height.used(context.metrics.font_size);
                     // Pixel snapping must not change the line breaks chosen
                     // during measurement (e.g. 75.6px becoming a 75px box).
@@ -558,10 +582,11 @@ fn export(
                                     length,
                                     line_height,
                                 ],
-                                hover_color: Some(context.metrics.color),
+                                hover_color: Some(context.metrics.paint_color(context.metrics.color)),
                             });
                         }
-                        let [r, g, b, a] = context.metrics.color;
+                        let color = context.metrics.paint_color(context.metrics.color);
+                        let [r, g, b, a] = color;
                         let _ = write!(
                             text_svg,
                             "<text x=\"{left}\" y=\"{y}\" font-size=\"{}\" font-family=\"monospace\" fill=\"#{r:02x}{g:02x}{b:02x}\" fill-opacity=\"{}\" xml:space=\"preserve\" textLength=\"{length}\" lengthAdjust=\"spacingAndGlyphs\">{}</text>",
@@ -575,7 +600,8 @@ fn export(
                             baseline_y: y,
                             size_px: context.metrics.font_size,
                             advance_px: length,
-                            color: context.metrics.color,
+                            color,
+                            clip,
                         });
                     }
                 }
@@ -611,7 +637,7 @@ fn export(
     // UI4 clears the leased frame to transparent and composites the canvas;
     // flattening onto white here would permanently discard desktop transparency.
     let canvas_color = canvas_node
-        .map(|id| text_metrics[id].background)
+        .map(|id| text_metrics[id].paint_color(text_metrics[id].background))
         .unwrap_or([255; 4]);
     let [r, g, b, a] = canvas_color;
     let mut background_quads = Vec::new();
@@ -635,6 +661,14 @@ fn export(
             if text_metrics[id].paints()
                 && matches!(document.nodes[id].kind, NodeKind::Element { .. })
             {
+                let clip = match text_metrics[id].clip {
+                    Some(clip) => match clip_rect(clip, &fragments) {
+                        Some(rect) => Some(rect),
+                        None => continue,
+                    },
+                    None => None,
+                };
+                let paint_color = |color| text_metrics[id].paint_color(color);
                 if let Some(rect) = rect {
                     rectangles.push((id, rect.left, rect.top, rect.width, rect.height));
                     if !hidden[id]
@@ -653,7 +687,7 @@ fn export(
                     {
                         button_boxes.push(ButtonBox {
                             rect: [rect.left, rect.top, rect.width, rect.height],
-                            border_color: text_metrics[id].border_color,
+                            border_color: paint_color(text_metrics[id].border_color),
                         });
                     }
                     let border = styles[id].border;
@@ -663,7 +697,7 @@ fn export(
                     {
                         border_quads.push(BorderQuad {
                             rect: [rect.left, rect.top, rect.width, rect.height],
-                            color: text_metrics[id].border_color,
+                            color: paint_color(text_metrics[id].border_color),
                             radii: text_metrics[id].border_radii.map(|[x, y]| {
                                 [
                                     x.pixels + x.fraction * rect.width,
@@ -675,9 +709,14 @@ fn export(
                 }
                 if Some(id) != canvas_node && !contents[id] && text_metrics[id].background[3] != 0 {
                     for rect in &fragments[id] {
+                        let rect = [rect.left, rect.top, rect.width, rect.height];
+                        let rect = clip.map_or(Some(rect), |clip| intersect_rect(rect, clip));
+                        let Some(rect) = rect else {
+                            continue;
+                        };
                         background_quads.push(BackgroundQuad {
-                            rect: [rect.left, rect.top, rect.width, rect.height],
-                            color: text_metrics[id].background,
+                            rect,
+                            color: paint_color(text_metrics[id].background),
                         });
                     }
                 }
@@ -695,6 +734,7 @@ fn export(
                 lightningcss::rules::CssRule::Style(_)
                     | lightningcss::rules::CssRule::Import(_)
                     | lightningcss::rules::CssRule::Media(_)
+                    | lightningcss::rules::CssRule::Keyframes(_)
             )
         })
         .count();
@@ -717,7 +757,7 @@ fn export(
             }
         }
         serde_json::to_string_pretty(
-        &serde_json::json!({"engine":"taffy","engine_version":"0.15.0","viewport":{"width":viewport.0,"height":viewport.1},"units":"layout units; non-text CSS lengths map 1:1 for compatibility; SVG uses the same numeric coordinates","page_text_scale":PAGE_TEXT_SCALE,"canvas_color":canvas_color,"default_font_size":DEFAULT_FONT_SIZE,"coordinates":"absolute layout units; right/bottom are rectangle edges, not CSS insets","text_metrics":"synthetic monospace cell metrics: advance is font-size * 6/11; normal line height equals font size; default font size is 22 layout units after page text scaling; no font shaping","limitations":["opacity:0 suppresses subtree paint and visibility is inherited; partial-opacity groups and compositing are not implemented","text widths and wrapping use synthetic monospace metrics; no font shaping","dynamic pseudo-classes, pseudo-elements, :has and namespace selectors are not implemented","media conditions cover viewport sizes and orientation; device preference queries, named grid lines, automatic grid repetition, cascade layers and supports conditions are not implemented","inline flow uses approximate flex line boxes; nested inline boxes may wrap as a single item; no complete browser default stylesheet"],"unsupported_rule_count":unsupported_rules,"properties_not_used_for_layout":unused,"nodes":rows}),
+        &serde_json::json!({"engine":"taffy","engine_version":"0.15.0","viewport":{"width":viewport.0,"height":viewport.1},"units":"layout units; non-text CSS lengths map 1:1 for compatibility; SVG uses the same numeric coordinates","page_text_scale":PAGE_TEXT_SCALE,"canvas_color":canvas_color,"default_font_size":DEFAULT_FONT_SIZE,"coordinates":"absolute layout units; right/bottom are rectangle edges, not CSS insets","text_metrics":"synthetic monospace cell metrics: advance is font-size * 6/11; normal line height equals font size; default font size is 22 layout units after page text scaling; no font shaping","limitations":["CSS animations support opacity and inset clip-path for text and solid paint; other properties and transitions are not implemented","partial opacity is flattened into child paint; isolated group compositing is not implemented","text widths and wrapping use synthetic monospace metrics; no font shaping","dynamic pseudo-classes, pseudo-elements, :has and namespace selectors are not implemented","media conditions cover viewport sizes and orientation; device preference queries, named grid lines, automatic grid repetition, cascade layers and supports conditions are not implemented","inline flow uses approximate flex line boxes; nested inline boxes may wrap as a single item; no complete browser default stylesheet"],"unsupported_rule_count":unsupported_rules,"properties_not_used_for_layout":unused,"nodes":rows}),
     )?
     } else {
         String::new()
@@ -752,6 +792,7 @@ fn export(
         text_runs,
         image_boxes,
         link_boxes,
+        animation_end_ms,
     })
 }
 
@@ -888,10 +929,18 @@ struct TextMetrics {
     background_specified: bool,
     border_color: [u8; 4],
     border_radii: [[Radius; 2]; 4],
-    // Zero opacity suppresses the whole subtree. Visibility is inherited but
-    // a child may explicitly become visible; the two policies are distinct.
-    opacity_zero: bool,
+    /// Effective opacity including the product of ancestor groups.
+    opacity: f32,
+    /// The nearest clip-path on this node or an ancestor.
+    clip: Option<ClipRef>,
+    // Visibility is inherited, but a child may explicitly become visible.
     visibility_hidden: bool,
+}
+
+#[derive(Clone, Copy)]
+struct ClipRef {
+    owner: HtmlId,
+    inset: ClipInset,
 }
 
 struct TextMeasureContext {
@@ -928,7 +977,8 @@ impl Default for TextMetrics {
             background_specified: false,
             border_color: [0, 0, 0, 255],
             border_radii: [[Radius::default(); 2]; 4],
-            opacity_zero: false,
+            opacity: 1.0,
+            clip: None,
             visibility_hidden: false,
         }
     }
@@ -936,7 +986,12 @@ impl Default for TextMetrics {
 
 impl TextMetrics {
     fn paints(self) -> bool {
-        !self.opacity_zero && !self.visibility_hidden
+        self.opacity > 0.0 && !self.visibility_hidden
+    }
+
+    fn paint_color(self, color: [u8; 4]) -> [u8; 4] {
+        let alpha = (f32::from(color[3]) * self.opacity.clamp(0.0, 1.0) + 0.5) as u8;
+        [color[0], color[1], color[2], alpha]
     }
 }
 
@@ -961,6 +1016,8 @@ fn apply_css<'a>(
     context: ResolveContext,
     inline: &mut bool,
     contents: &mut bool,
+    animation_time_ms: f32,
+    animation_end_ms: &mut Option<f32>,
 ) {
     cascade.candidates(document, id, &mut scratch.candidates);
     let declarations = &mut scratch.declarations;
@@ -1033,6 +1090,19 @@ fn apply_css<'a>(
     let mut background_winner = None;
     let mut border_color_winner = None;
     let mut opacity_winner = None;
+    let mut clip_winner = None;
+    struct PendingAnimation<'a> {
+        name: Option<&'a str>,
+        duration_ms: f32,
+        delay_ms: f32,
+        timing: &'a lightningcss::values::easing::EasingFunction,
+        iterations: Option<f32>,
+        direction: &'a lightningcss::properties::animation::AnimationDirection,
+        fills_backwards: bool,
+        fills_forwards: bool,
+        running: bool,
+    }
+    let mut pending_animations = Vec::<PendingAnimation<'_>>::new();
     for property in &properties {
         if let Property::Position(value) = property {
             positioned = !matches!(value, lightningcss::properties::position::Position::Static);
@@ -1051,6 +1121,56 @@ fn apply_css<'a>(
             Property::FontSize(value) => font_size_winner = Some(value),
             Property::LineHeight(value) => line_height_winner = Some(value),
             Property::Opacity(value) => opacity_winner = Some(value.0),
+            Property::ClipPath(value, _) => clip_winner = Some(super::css::clip_value(value)),
+            Property::Animation(animations, _) => {
+                pending_animations.clear();
+                for animation in animations {
+                    use lightningcss::properties::animation::{
+                        AnimationFillMode, AnimationIterationCount, AnimationName,
+                        AnimationPlayState,
+                    };
+                    let name = match &animation.name {
+                        AnimationName::Ident(name) => Some(name.0.as_ref()),
+                        AnimationName::String(name) => Some(name.as_ref()),
+                        AnimationName::None => None,
+                    };
+                    pending_animations.push(PendingAnimation {
+                        name,
+                        duration_ms: animation.duration.to_ms() as f32,
+                        delay_ms: animation.delay.to_ms() as f32,
+                        timing: &animation.timing_function,
+                        iterations: match animation.iteration_count {
+                            AnimationIterationCount::Number(value) => Some(value as f32),
+                            AnimationIterationCount::Infinite => None,
+                        },
+                        direction: &animation.direction,
+                        fills_backwards: matches!(
+                            animation.fill_mode,
+                            AnimationFillMode::Backwards | AnimationFillMode::Both
+                        ),
+                        fills_forwards: matches!(
+                            animation.fill_mode,
+                            AnimationFillMode::Forwards | AnimationFillMode::Both
+                        ),
+                        running: matches!(animation.play_state, AnimationPlayState::Running),
+                    });
+                }
+            }
+            Property::AnimationFillMode(fill_modes, _) => {
+                use lightningcss::properties::animation::AnimationFillMode;
+                for (index, fill_mode) in fill_modes.iter().enumerate() {
+                    if let Some(animation) = pending_animations.get_mut(index) {
+                        animation.fills_forwards = matches!(
+                            fill_mode,
+                            AnimationFillMode::Forwards | AnimationFillMode::Both
+                        );
+                        animation.fills_backwards = matches!(
+                            fill_mode,
+                            AnimationFillMode::Backwards | AnimationFillMode::Both
+                        );
+                    }
+                }
+            }
             Property::Visibility(value) => {
                 text_metrics.visibility_hidden = !matches!(
                     value,
@@ -1092,10 +1212,48 @@ fn apply_css<'a>(
             _ => {}
         }
     }
-    // Opacity is not inherited as a CSS value, but an ancestor's zero group
-    // opacity cannot be undone by a child's opacity:1. Choose the winning own
-    // value first so opacity:0 followed by opacity:1 remains visible.
-    text_metrics.opacity_zero |= opacity_winner.is_some_and(|value| value <= 0.0);
+    let mut own_opacity = opacity_winner.unwrap_or(1.0).clamp(0.0, 1.0);
+    let mut own_clip = clip_winner;
+    for animation in pending_animations {
+        if !animation.running {
+            continue;
+        }
+        let Some(name) = animation.name else {
+            continue;
+        };
+        if !css.has_paint_animation(name) {
+            continue;
+        }
+        let end = animation.delay_ms
+            + animation.duration_ms * animation.iterations.unwrap_or(f32::INFINITY);
+        *animation_end_ms = Some(animation_end_ms.unwrap_or(0.0).max(end));
+        if let Some(sample) = css.sample_animation(
+            name,
+            animation_time_ms,
+            animation.duration_ms,
+            animation.delay_ms,
+            animation.timing,
+            animation.iterations,
+            animation.direction,
+            animation.fills_backwards,
+            animation.fills_forwards,
+            own_opacity,
+            own_clip.unwrap_or(ClipValue::None),
+        ) {
+            if let Some(opacity) = sample.opacity {
+                own_opacity = opacity;
+            }
+            if let Some(clip_path) = sample.clip_path {
+                own_clip = Some(clip_path);
+            }
+        }
+    }
+    // Opacity multiplies through ancestor groups; a child cannot make an
+    // ancestor's opaque result visible by specifying its own opacity again.
+    text_metrics.opacity = (text_metrics.opacity * own_opacity).clamp(0.0, 1.0);
+    if let Some(ClipValue::Inset(inset)) = own_clip {
+        text_metrics.clip = Some(ClipRef { owner: id, inset });
+    }
     if let Some(value) = color_winner {
         if let Ok(lightningcss::values::color::CssColor::RGBA(value)) = value.to_rgb() {
             text_metrics.color = [value.red, value.green, value.blue, value.alpha];
@@ -2106,6 +2264,25 @@ impl BoxRect {
         }))
     }
 }
+
+fn clip_rect(clip: ClipRef, fragments: &[Vec<BoxRect>]) -> Option<[f32; 4]> {
+    let reference = BoxRect::bounds(fragments.get(clip.owner)?)?;
+    let left = reference.left + clip.inset.left.resolve(reference.width);
+    let right = reference.left + reference.width
+        - clip.inset.right.resolve(reference.width);
+    let top = reference.top + clip.inset.top.resolve(reference.height);
+    let bottom = reference.top + reference.height
+        - clip.inset.bottom.resolve(reference.height);
+    (right > left && bottom > top).then_some([left, top, right - left, bottom - top])
+}
+
+fn intersect_rect(a: [f32; 4], b: [f32; 4]) -> Option<[f32; 4]> {
+    let left = a[0].max(b[0]);
+    let top = a[1].max(b[1]);
+    let right = (a[0] + a[2]).min(b[0] + b[2]);
+    let bottom = (a[1] + a[3]).min(b[1] + b[3]);
+    (right > left && bottom > top).then_some([left, top, right - left, bottom - top])
+}
 fn xml_escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -2261,6 +2438,16 @@ fn used_for_layout(name: &str) -> bool {
             | "border-bottom-right-radius"
             | "border-bottom-left-radius"
             | "opacity"
+            | "animation"
+            | "animation-name"
+            | "animation-duration"
+            | "animation-timing-function"
+            | "animation-iteration-count"
+            | "animation-direction"
+            | "animation-play-state"
+            | "animation-delay"
+            | "animation-fill-mode"
+            | "clip-path"
             | "visibility"
             | "line-height"
             | "text-align"
