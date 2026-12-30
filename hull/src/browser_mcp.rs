@@ -44,6 +44,7 @@ pub struct Service {
     vm: u8,
     listener: Option<TcpListener>,
     listener_retry: Instant,
+    bind_failures: u32,
     connections: Vec<Connection>,
     next_connection: u64,
     pending: Vec<Pending>,
@@ -57,6 +58,7 @@ impl Service {
             vm,
             listener: None,
             listener_retry: Instant::now(),
+            bind_failures: 0,
             connections: Vec::new(),
             next_connection: 1,
             pending: Vec::new(),
@@ -72,8 +74,31 @@ impl Service {
         let mut commands = Vec::new();
         if self.listener.is_none() && Instant::now() >= self.listener_retry {
             match TcpListener::bind(core::net::SocketAddr::from(([127, 0, 0, 1], self.port))) {
-                Ok(listener) => self.listener = Some(listener),
-                Err(_) => self.listener_retry = Instant::now() + Duration::from_millis(250),
+                Ok(listener) => {
+                    if self.bind_failures != 0 {
+                        crate::logging::log(
+                            trueos::logl::level::INFO,
+                            format_args!(
+                                "hull: instance MCP listening port={} after {} retries",
+                                self.port, self.bind_failures
+                            ),
+                        );
+                    }
+                    self.listener = Some(listener);
+                }
+                Err(error) => {
+                    if self.bind_failures == 0 {
+                        crate::logging::log(
+                            trueos::logl::level::WARN,
+                            format_args!(
+                                "hull: instance MCP bind pending port={} error={error}",
+                                self.port
+                            ),
+                        );
+                    }
+                    self.bind_failures = self.bind_failures.saturating_add(1);
+                    self.listener_retry = Instant::now() + Duration::from_millis(250);
+                }
             }
         }
         while let Some(listener) = &self.listener {

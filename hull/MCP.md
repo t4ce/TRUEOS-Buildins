@@ -12,10 +12,12 @@ kernel permits only:
 
 - the Hull buildin to listen on its assigned instance port;
 - Codex to connect to ports in the Hull range on loopback; and
-- a connection from Codex to Hull when both processes have the same account
-  and the target port names the Hull VM that owns the connection.
+- a connection from Codex to Hull when both processes have the same launch
+  principal and the target port names the Hull VM that owns the connection.
+  A signed-in principal includes its account; the default unauthenticated
+  desktop path matches other anonymous launches in that desktop session.
 
-`vFile:hull-mcp/list` is readable only by an account-bound Codex process. It
+`vFile:hull-mcp/list` is readable only by a Codex process of the same principal. It
 reports active Hull instances as `{name,url,matrix_slot,lifetime,vm_slot}`.
 Codex checks this list when refreshing its runtime for a turn. A newly opened
 Hull therefore becomes an MCP server on the next turn; closing it removes the
