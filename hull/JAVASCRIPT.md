@@ -59,6 +59,9 @@ text, attribute and authored style changes participate in the first frame and
 saved layout SVG. Later mutations affect the live script-visible document only:
 they do not request layout, redraw, update native hit boxes or rewrite the SVG.
 Native button hover and scrolling continue to operate on the rendered snapshot.
+Link `:hover` text colors are evaluated during layout and selected from the
+UI4 cursor hit target when the retained scene is rebuilt, without reflow or
+JavaScript. Other hover properties and dynamic pseudo-classes are not admitted.
 
 Guest calls are serialized within the native lane while the UI remains free
 to process input and render. Navigation replaces the lane-owned realm before

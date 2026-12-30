@@ -33,6 +33,7 @@ pub(crate) fn from_layout(
     atlas: Option<&RenderAtlas>,
     images: &[SceneImage],
     tooltip: Option<&HoverTooltip>,
+    hovered_link: Option<rp5::NodeId>,
 ) -> StaticScene {
     let mut scene = StaticScene::default();
     scene
@@ -110,7 +111,8 @@ pub(crate) fn from_layout(
     }
 
     for run in &layout.text_runs {
-        if run.text.trim().is_empty() || run.color[3] == 0 {
+        let color = run.paint_color(hovered_link);
+        if run.text.trim().is_empty() || color[3] == 0 {
             continue;
         }
         let Some(atlas) = atlas else {
@@ -159,7 +161,7 @@ pub(crate) fn from_layout(
                 SHINGLE_KIND_ATLAS_PREMUL_BILINEAR,
                 NO_PARENT,
             );
-            shingle.color = rgba(run.color[0], run.color[1], run.color[2], run.color[3]);
+            shingle.color = rgba(color[0], color[1], color[2], color[3]);
             scene.shingles.push(shingle);
         }
     }

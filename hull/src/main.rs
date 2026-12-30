@@ -74,6 +74,7 @@ struct Hull {
     links: links::Links,
     pointer: Option<(f64, f64)>,
     tooltip: Option<links::HoverTooltip>,
+    hovered_link: Option<rp5::NodeId>,
     layout_export: Option<layout::Export>,
     viewport: viewport::Viewport,
     shift_scroll: bool,
@@ -127,12 +128,31 @@ impl Hull {
         }
     }
 
+    fn refresh_hover(&mut self) {
+        let next = self
+            .pointer
+            .and_then(|(x, y)| self.links.hovered_at(x, y, &self.viewport));
+        if next == self.hovered_link {
+            return;
+        }
+        self.hovered_link = next;
+        if self.layout_export.is_some() {
+            self.scene_dirty = true;
+            self.frame_dirty = true;
+            self.redraw_reason = "hover";
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+        }
+    }
+
     fn note_scroll(&mut self, changed: bool) -> bool {
         if !changed {
             return false;
         }
         self.links.cancel();
         self.refresh_tooltip();
+        self.refresh_hover();
         self.scene_dirty = true;
         self.frame_dirty = true;
         self.redraw_reason = "scroll";
@@ -321,6 +341,7 @@ impl Hull {
                 }
                 self.links = links::Links::default();
                 self.tooltip = None;
+                self.hovered_link = None;
                 self.html = None;
                 self.document = None;
                 self.css = css::Css::default();
@@ -863,6 +884,7 @@ impl ApplicationHandler for Hull {
                     self.render_atlas.as_ref(),
                     &scene_images,
                     self.tooltip.as_ref(),
+                    self.hovered_link,
                 );
                 if self.static_scene.dropped != 0 {
                     crate::logging::log(
@@ -892,6 +914,7 @@ impl ApplicationHandler for Hull {
                 self.scene_dirty = false;
                 self.tooltip = None;
                 self.refresh_tooltip();
+                self.refresh_hover();
                 self.frame_dirty = true;
                 self.redraw_reason = "layout";
                 if let Some(window) = &self.window {
@@ -954,6 +977,7 @@ impl ApplicationHandler for Hull {
                 self.pending_publish = false;
                 self.links.cancel();
                 self.tooltip = None;
+                self.hovered_link = None;
                 self.frame_dirty = true;
                 self.redraw_reason = "resize";
                 self.viewport.resize(size.width, size.height);
@@ -984,6 +1008,7 @@ impl ApplicationHandler for Hull {
                 self.pointer = (position.x.is_finite() && position.y.is_finite())
                     .then_some((position.x, position.y));
                 self.refresh_tooltip();
+                self.refresh_hover();
                 Ok(())
             }
             WindowEvent::PointerButton {
@@ -1018,6 +1043,7 @@ impl ApplicationHandler for Hull {
                 self.links.cancel();
                 self.pointer = None;
                 self.refresh_tooltip();
+                self.refresh_hover();
                 Ok(())
             }
             WindowEvent::ModifiersChanged(modifiers) => {
@@ -1077,6 +1103,7 @@ impl ApplicationHandler for Hull {
                             self.render_atlas.as_ref(),
                             &images,
                             self.tooltip.as_ref(),
+                            self.hovered_link,
                         )
                     });
                     if let Some(scene) = scene {

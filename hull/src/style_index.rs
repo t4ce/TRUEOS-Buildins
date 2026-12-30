@@ -98,8 +98,8 @@ impl PreparedRules {
                                         _ => None,
                                     })
                                 });
-                            // These top-level conditions always fail Hull's
-                            // current matcher; functional arguments stay intact.
+                            // These top-level conditions fail Hull's matcher;
+                            // :hover is retained for link paint recomputation.
                             let never_matches =
                                 components.iter().any(|component| match component {
                                     Component::PseudoElement(_) => true,
@@ -107,6 +107,7 @@ impl PreparedRules {
                                         pseudo,
                                         lightningcss::selector::PseudoClass::Link
                                             | lightningcss::selector::PseudoClass::AnyLink(_)
+                                            | lightningcss::selector::PseudoClass::Hover
                                             | lightningcss::selector::PseudoClass::Disabled
                                             | lightningcss::selector::PseudoClass::Enabled
                                             | lightningcss::selector::PseudoClass::Checked

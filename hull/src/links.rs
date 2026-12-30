@@ -139,6 +139,22 @@ impl Links {
         })
     }
 
+    /// The link under a frame-space pointer, including fragments whose action
+    /// is not admitted, so CSS :hover styling stays a paint concern.
+    pub fn hovered_at(&self, x: f64, y: f64, viewport: &Viewport) -> Option<rp5::NodeId> {
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        self.boxes.iter().rev().find_map(|hit| {
+            let [left, top, width, height] = viewport.clip_rect(hit.rect)?;
+            (x >= f64::from(left)
+                && x < f64::from(left + width)
+                && y >= f64::from(top)
+                && y < f64::from(top + height))
+                .then_some(hit.node)
+        })
+    }
+
     /// Activate only a press/release on the same link, with no drag. Native
     /// pointer endpoints have independent button state, including virtual mice.
     pub fn button(

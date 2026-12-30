@@ -17,6 +17,11 @@ pub mod logl {
         MESSAGES.with(|messages| std::mem::take(&mut *messages.borrow_mut()))
     }
 }
+pub mod logging {
+    pub fn log(level: u32, message: core::fmt::Arguments<'_>) {
+        crate::logl::log(level, message);
+    }
+}
 pub mod netfs {
     use std::cell::RefCell;
     #[derive(Default)]
@@ -76,10 +81,6 @@ pub mod netfs {
         });
     }
 }
-#[path = "../../../src/actual_bg_quad.rs"]
-mod actual_bg_quad;
-#[path = "../../../src/border_geometry.rs"]
-mod border_geometry;
 #[path = "../../../src/chrome.rs"]
 mod chrome;
 #[path = "../../../src/resource_url.rs"]
@@ -124,8 +125,6 @@ pub mod vshell {
     }
     pub fn linef(_: std::fmt::Arguments<'_>) {}
 }
-#[path = "../../../src/buttons.rs"]
-mod buttons;
 #[path = "../../../src/layout.rs"]
 mod layout;
 #[path = "../../../src/links.rs"]
@@ -585,13 +584,14 @@ mod tests {
                 .any(|hit| hit.hover_color == Some([255, 0, 0, 255]))
         );
         assert!(output.border_quads.is_empty());
+        let first = fragments[0].node;
+        let region = fragments[0].rect;
         let links = links::Links::new(&document, output.link_boxes, "https://example.test/");
         let mut viewport = viewport::Viewport::default();
         viewport.resize(1280, 720);
-        let regions = links.hover_regions(&viewport);
-        assert_eq!(regions.len(), 2);
-        assert_eq!(regions[0].border_rgba, u32::from_le_bytes([0, 0, 255, 255]));
-        assert_eq!(regions[1].border_rgba, u32::from_le_bytes([255, 0, 0, 255]));
+        let x = f64::from(region[0] + region[2] / 2.0);
+        let y = f64::from(region[1] + region[3] / 2.0);
+        assert_eq!(links.hovered_at(x, y, &viewport), Some(first));
     }
 
     #[test]
@@ -618,13 +618,37 @@ mod tests {
         let links = links::Links::new(&document, output.link_boxes, "https://example.test/");
         let mut viewport = viewport::Viewport::default();
         viewport.resize_with_origin(1280, 720, 0, 32);
-        let regions = links.hover_regions(&viewport);
-        assert_eq!(regions.len(), fragments.len());
-        for (region, fragment) in regions.iter().zip(fragments) {
-            assert_eq!(region.x, fragment.rect[0].floor() as i32 - 1);
-            assert_eq!(region.y, fragment.rect[1].floor() as i32 + 31);
-            assert_eq!(region.clip_y, 32);
+        for fragment in fragments {
+            let rect = viewport.clip_rect(fragment.rect).unwrap();
+            let x = f64::from(rect[0] + rect[2] / 2.0);
+            let y = f64::from(rect[1] + rect[3] / 2.0);
+            assert_eq!(links.hovered_at(x, y, &viewport), Some(fragment.node));
         }
+    }
+
+    #[test]
+    fn css_hover_computes_dark_blue_link_text_without_changing_the_static_color() {
+        let (_, output) = export(
+            "<p>plain</p><a href='/next'>app</a>",
+            "a { color: pink; } a:hover { color: darkblue; }",
+        );
+        let app = output
+            .text_runs
+            .iter()
+            .find(|run| run.text == "app")
+            .unwrap();
+        assert_eq!(app.color, [255, 192, 203, 255]);
+        assert_eq!(app.hover_color, Some([0, 0, 139, 255]));
+        assert!(app.link.is_some());
+        assert_eq!(app.paint_color(None), [255, 192, 203, 255]);
+        assert_eq!(app.paint_color(app.link), [0, 0, 139, 255]);
+        let plain = output
+            .text_runs
+            .iter()
+            .find(|run| run.text == "plain")
+            .unwrap();
+        assert_eq!(plain.link, None);
+        assert_eq!(plain.hover_color, None);
     }
 
     fn node<'a>(

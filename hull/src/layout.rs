@@ -128,7 +128,21 @@ pub(super) struct TextRun {
     pub size_px: f32,
     pub advance_px: f32,
     pub color: [u8; 4],
+    /// Link owner for scene-time CSS :hover recoloring, with its computed color.
+    pub link: Option<HtmlId>,
+    pub hover_color: Option<[u8; 4]>,
     pub clip: Option<[f32; 4]>,
+}
+
+impl TextRun {
+    /// Select the static or hover paint without changing layout or glyph coverage.
+    pub(super) fn paint_color(&self, hovered_link: Option<HtmlId>) -> [u8; 4] {
+        if self.link.is_some() && self.link == hovered_link {
+            self.hover_color.unwrap_or(self.color)
+        } else {
+            self.color
+        }
+    }
 }
 
 // Host sandbox and layout tests read the diagnostic JSON; the device build renders with compute_for_render.
@@ -203,6 +217,7 @@ fn export(
     let mut link_owners = vec![None; document.nodes.len()];
     let mut styles = vec![Style::default(); document.nodes.len()];
     let mut text_metrics = vec![TextMetrics::default(); document.nodes.len()];
+    let mut hover_colors: Vec<Option<[u8; 4]>> = vec![None; document.nodes.len()];
     let mut variables = vec![Variables::default(); document.nodes.len()];
     let mut root_font_size = DEFAULT_FONT_SIZE;
     let mut animation_end_ms = None;
@@ -276,6 +291,9 @@ fn export(
                     font_size: inherited.font_size,
                     root_font_size,
                 };
+                let hover_base = (link_owners[id] == Some(id)).then(|| {
+                    (style.clone(), metrics, inherited_variables.clone(), inline[id], contents[id])
+                });
                 apply_css(
                     document,
                     id,
@@ -292,6 +310,35 @@ fn export(
                     animation_time_ms,
                     &mut animation_end_ms,
                 );
+                if let Some((
+                    mut hover_style,
+                    mut hover_metrics,
+                    mut hover_variables,
+                    mut hover_inline,
+                    mut hover_contents,
+                )) = hover_base
+                {
+                    let mut hover_animation_end = None;
+                    match_dom.set_hover(Some(id));
+                    apply_css(
+                        document,
+                        id,
+                        css,
+                        &cascade,
+                        &match_dom,
+                        &mut cascade_scratch,
+                        &mut hover_style,
+                        &mut hover_metrics,
+                        &mut hover_variables,
+                        context,
+                        &mut hover_inline,
+                        &mut hover_contents,
+                        animation_time_ms,
+                        &mut hover_animation_end,
+                    );
+                    match_dom.set_hover(None);
+                    hover_colors[id] = Some(hover_metrics.paint_color(hover_metrics.color));
+                }
                 if name == "img" {
                     image_style(&mut style, attrs, viewport);
                     // A replaced element always owns its image content box.
@@ -543,6 +590,8 @@ fn export(
                                     baseline_y: 0.0,
                                     size_px: 14.0,
                                     color: [220, 220, 224, 255],
+                                    link: None,
+                                    hover_color: None,
                                     clip: None,
                                 });
                             }
@@ -601,6 +650,7 @@ fn export(
                             + context.metrics.font_size * 0.8;
                         let x = left + translate_x;
                         let length = estimate_text_width(line, context.metrics.font_size);
+                        let link = link_owners[id];
                         if let Some(node) = link_owners[id] {
                             link_boxes.push(LinkBox {
                                 node,
@@ -610,7 +660,10 @@ fn export(
                                     length,
                                     line_height,
                                 ],
-                                hover_color: Some(context.metrics.paint_color(context.metrics.color)),
+                                hover_color: Some(
+                                    hover_colors[node]
+                                        .unwrap_or_else(|| context.metrics.paint_color(context.metrics.color)),
+                                ),
                             });
                         }
                         let color = context.metrics.paint_color(context.metrics.color);
@@ -629,6 +682,8 @@ fn export(
                             size_px: context.metrics.font_size,
                             advance_px: length,
                             color,
+                            link,
+                            hover_color: link.and_then(|node| hover_colors[node]),
                             clip,
                         });
                     }
@@ -797,7 +852,7 @@ fn export(
             }
         }
         serde_json::to_string_pretty(
-        &serde_json::json!({"engine":"taffy","engine_version":"0.15.0","viewport":{"width":viewport.0,"height":viewport.1},"units":"layout units; non-text CSS lengths map 1:1 for compatibility; SVG uses the same numeric coordinates","page_text_scale":PAGE_TEXT_SCALE,"canvas_color":canvas_color,"default_font_size":DEFAULT_FONT_SIZE,"coordinates":"absolute layout units; right/bottom are rectangle edges, not CSS insets","text_metrics":"synthetic monospace cell metrics: advance is font-size * 6/11; normal line height equals font size; default font size is 22 layout units after page text scaling; no font shaping","limitations":["CSS animations support opacity, translateX and inset clip-path for text and solid paint; other properties and transitions are not implemented","partial opacity is flattened into child paint; isolated group compositing is not implemented","text widths and wrapping use synthetic monospace metrics; no font shaping","dynamic pseudo-classes, pseudo-elements, :has and namespace selectors are not implemented","media conditions cover viewport sizes and orientation; device preference queries, named grid lines, automatic grid repetition, cascade layers and supports conditions are not implemented","inline flow uses approximate flex line boxes; nested inline boxes may wrap as a single item; no complete browser default stylesheet"],"unsupported_rule_count":unsupported_rules,"properties_not_used_for_layout":unused,"nodes":rows}),
+        &serde_json::json!({"engine":"taffy","engine_version":"0.15.0","viewport":{"width":viewport.0,"height":viewport.1},"units":"layout units; non-text CSS lengths map 1:1 for compatibility; SVG uses the same numeric coordinates","page_text_scale":PAGE_TEXT_SCALE,"canvas_color":canvas_color,"default_font_size":DEFAULT_FONT_SIZE,"coordinates":"absolute layout units; right/bottom are rectangle edges, not CSS insets","text_metrics":"synthetic monospace cell metrics: advance is font-size * 6/11; normal line height equals font size; default font size is 22 layout units after page text scaling; no font shaping","limitations":["CSS animations support opacity, translateX and inset clip-path for text and solid paint; other properties and transitions are not implemented","partial opacity is flattened into child paint; isolated group compositing is not implemented","text widths and wrapping use synthetic monospace metrics; no font shaping","dynamic pseudo-classes other than link :hover text color, pseudo-elements, :has and namespace selectors are not implemented","media conditions cover viewport sizes and orientation; device preference queries, named grid lines, automatic grid repetition, cascade layers and supports conditions are not implemented","inline flow uses approximate flex line boxes; nested inline boxes may wrap as a single item; no complete browser default stylesheet"],"unsupported_rule_count":unsupported_rules,"properties_not_used_for_layout":unused,"nodes":rows}),
     )?
     } else {
         String::new()

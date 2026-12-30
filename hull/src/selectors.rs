@@ -23,6 +23,7 @@ struct SiblingPosition {
 pub(crate) struct MatchDom<'a> {
     query: bool,
     scope: Option<HtmlId>,
+    hover: Cell<Option<HtmlId>>,
     remaining: Cell<usize>,
     deadline: Option<Instant>,
     exhausted: Cell<bool>,
@@ -84,6 +85,7 @@ impl<'a> MatchDom<'a> {
         Self {
             query: false,
             scope: None,
+            hover: Cell::new(None),
             remaining: Cell::new(usize::MAX),
             deadline: None,
             exhausted: Cell::new(false),
@@ -195,6 +197,7 @@ pub(crate) fn matches_components(
                 }
                 Component::NonTSPseudoClass(pseudo)=>match pseudo {
                     PseudoClass::Link|PseudoClass::AnyLink(_)=>matches!(name,"a"|"area"|"link") && attr("href").is_some(),
+                    PseudoClass::Hover=>dom.hovered(document,id),
                     PseudoClass::Disabled=>attr("disabled").is_some(),
                     PseudoClass::Enabled=>matches!(name,"button"|"input"|"select"|"textarea"|"option"|"optgroup") && attr("disabled").is_none(),
                     PseudoClass::Checked=>attr("checked").is_some() || (name=="option" && attr("selected").is_some()),
@@ -215,6 +218,21 @@ pub(crate) fn matches_components(
 }
 
 impl MatchDom<'_> {
+    pub(crate) fn set_hover(&self, node: Option<HtmlId>) {
+        self.hover.set(node);
+    }
+
+    fn hovered(&self, document: &Document, id: HtmlId) -> bool {
+        let mut current = self.hover.get();
+        while let Some(node) = current {
+            if node == id {
+                return true;
+            }
+            current = document.nodes[node].parent;
+        }
+        false
+    }
+
     fn step(&self) -> bool {
         if !self.query {
             return true;
