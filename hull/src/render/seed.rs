@@ -6,11 +6,20 @@ use num_traits::Float;
 use o1ui5::scene::SHINGLE_KIND_ATLAS_PREMUL_BILINEAR;
 use o1ui5::{AtlasRegion, NO_PARENT, Shingle, rgba};
 
-use super::super::{images::SceneImage, layout::Export, viewport::Viewport};
+use super::super::{
+    images::SceneImage,
+    layout::{Export, estimate_text_width, tooltip_lines},
+    links::HoverTooltip,
+    viewport::Viewport,
+};
 use super::atlas::PAGE_EDGE;
 use super::RenderAtlas;
 
-pub(super) const CAPACITY: usize = 512;
+// One visible glyph or rectangle is one retained shingle. Off-screen paint is
+// culled before allocation, so this budget covers the whole viewport rather
+// than just its visible ink. The apps page peaks below 950 shingles with its
+// 354-glyph logo, 49 app names, and one SHA-256 tooltip visible together.
+pub(super) const CAPACITY: usize = 2048;
 
 #[derive(Default)]
 pub(crate) struct StaticScene {
@@ -23,6 +32,7 @@ pub(crate) fn from_layout(
     viewport: &Viewport,
     atlas: Option<&RenderAtlas>,
     images: &[SceneImage],
+    tooltip: Option<&HoverTooltip>,
 ) -> StaticScene {
     let mut scene = StaticScene::default();
     scene
@@ -154,7 +164,109 @@ pub(crate) fn from_layout(
         }
     }
 
+    if let Some(tooltip) = tooltip {
+        append_tooltip(&mut scene, viewport, atlas, tooltip);
+    }
+
     scene
+}
+
+fn append_tooltip(
+    scene: &mut StaticScene,
+    viewport: &Viewport,
+    atlas: Option<&RenderAtlas>,
+    tooltip: &HoverTooltip,
+) {
+    let Some(atlas) = atlas else {
+        return;
+    };
+    let lines = tooltip_lines(&tooltip.title);
+    if lines.is_empty() {
+        return;
+    }
+
+    const FONT_SIZE: f32 = 14.0;
+    const LINE_HEIGHT: f32 = 18.0;
+    const PAD_X: f32 = 10.0;
+    const PAD_Y: f32 = 8.0;
+    const GAP: f32 = 8.0;
+    let text_width = lines
+        .iter()
+        .map(|line| estimate_text_width(line, FONT_SIZE))
+        .fold(0.0_f32, f32::max);
+    let width = text_width + PAD_X * 2.0 + 2.0;
+    let height = lines.len() as f32 * LINE_HEIGHT + PAD_Y * 2.0 + 2.0;
+    let [origin_x, origin_y, viewport_width, viewport_height] = viewport.content_rect();
+    let (origin_x, origin_y) = (origin_x as f32, origin_y as f32);
+    let max_x = origin_x + viewport_width as f32 - width - 4.0;
+    let max_y = origin_y + viewport_height as f32 - height - 4.0;
+    let right_x = tooltip.anchor[0] + tooltip.anchor[2] + GAP;
+    let left_x = tooltip.anchor[0] - width - GAP;
+    let min_x = origin_x + 4.0;
+    let x = if width >= viewport_width as f32 - 8.0 {
+        min_x
+    } else if right_x <= max_x {
+        right_x
+    } else {
+        left_x.clamp(min_x, max_x)
+    };
+    let y = (tooltip.anchor[1] - 3.0).clamp(origin_y + 4.0, max_y.max(origin_y + 4.0));
+    let (_, frame_height) = viewport.frame_extent();
+    let frame_height = frame_height as f32;
+
+    push(
+        scene,
+        [x + 2.0, y + 3.0, width, height],
+        [0, 0, 0, 96],
+        frame_height,
+    );
+    push(
+        scene,
+        [x - 1.0, y - 1.0, width + 2.0, height + 2.0],
+        [90, 90, 96, 230],
+        frame_height,
+    );
+    push(
+        scene,
+        [x, y, width, height],
+        [17, 17, 20, 248],
+        frame_height,
+    );
+
+    for (line_index, line) in lines.iter().enumerate() {
+        let color = if line_index == 0 && lines.len() > 1 {
+            [156, 156, 160, 255]
+        } else {
+            [220, 220, 224, 255]
+        };
+        let advance = estimate_text_width(line, FONT_SIZE) / line.chars().count().max(1) as f32;
+        let baseline = y + PAD_Y + 1.0 + FONT_SIZE * 0.9 + line_index as f32 * LINE_HEIGHT;
+        for (index, character) in line.chars().enumerate() {
+            if character.is_whitespace() {
+                continue;
+            }
+            let Some((height, region)) = atlas.glyph(FONT_SIZE, character) else {
+                continue;
+            };
+            let height = height as f32;
+            if scene.shingles.len() == CAPACITY {
+                scene.dropped += 1;
+                continue;
+            }
+            let mut shingle = Shingle::textured(
+                x + PAD_X + 1.0 + advance * index as f32,
+                frame_height - (baseline - height * 9.0 / 11.0) - height,
+                0.0,
+                advance,
+                height,
+                region,
+                SHINGLE_KIND_ATLAS_PREMUL_BILINEAR,
+                NO_PARENT,
+            );
+            shingle.color = rgba(color[0], color[1], color[2], color[3]);
+            scene.shingles.push(shingle);
+        }
+    }
 }
 
 fn intersect_rect(a: [f32; 4], b: [f32; 4]) -> Option<[f32; 4]> {

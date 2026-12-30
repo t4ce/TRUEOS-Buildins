@@ -40,12 +40,12 @@ pub(super) struct Css {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum ClipLength {
+pub(super) enum MotionLength {
     Percent(f32),
     Px(f32),
 }
 
-impl ClipLength {
+impl MotionLength {
     pub(super) fn resolve(self, reference: f32) -> f32 {
         match self {
             Self::Percent(value) => reference * value / 100.0,
@@ -56,10 +56,10 @@ impl ClipLength {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct ClipInset {
-    pub top: ClipLength,
-    pub right: ClipLength,
-    pub bottom: ClipLength,
-    pub left: ClipLength,
+    pub top: MotionLength,
+    pub right: MotionLength,
+    pub bottom: MotionLength,
+    pub left: MotionLength,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -72,6 +72,7 @@ pub(super) enum ClipValue {
 pub(super) struct PaintSample {
     pub opacity: Option<f32>,
     pub clip_path: Option<ClipValue>,
+    pub translate_x: Option<MotionLength>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -79,6 +80,7 @@ struct PaintKeyframe {
     offset: f32,
     opacity: Option<f32>,
     clip_path: Option<ClipValue>,
+    translate_x: Option<MotionLength>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -252,7 +254,11 @@ impl Css {
             keyframes
                 .frames
                 .iter()
-                .any(|frame| frame.opacity.is_some() || frame.clip_path.is_some())
+                .any(|frame| {
+                    frame.opacity.is_some()
+                        || frame.clip_path.is_some()
+                        || frame.translate_x.is_some()
+                })
         })
     }
 
@@ -270,6 +276,7 @@ impl Css {
         fill_forwards: bool,
         base_opacity: f32,
         base_clip: ClipValue,
+        base_translate_x: MotionLength,
     ) -> Option<PaintSample> {
         use lightningcss::properties::animation::AnimationDirection;
 
@@ -313,6 +320,7 @@ impl Css {
             timing,
             base_opacity,
             base_clip,
+            base_translate_x,
         ))
     }
 
@@ -459,7 +467,7 @@ fn collect_keyframes(
                     KeyframesName::Ident(name) => name.0.as_ref(),
                     KeyframesName::Custom(name) => name.as_ref(),
                 };
-                let mut frames = Vec::new();
+                let mut frames: Vec<PaintKeyframe> = Vec::new();
                 for keyframe in &rule.keyframes {
                     for selector in &keyframe.selectors {
                         let offset = match selector {
@@ -478,6 +486,9 @@ fn collect_keyframes(
                                 Property::ClipPath(value, _) => {
                                     frame.clip_path = Some(clip_value(value));
                                 }
+                                Property::Transform(value, _) => {
+                                    frame.translate_x = transform_translate_x(value);
+                                }
                                 _ => {}
                             }
                         }
@@ -490,6 +501,9 @@ fn collect_keyframes(
                             }
                             if frame.clip_path.is_some() {
                                 existing.clip_path = frame.clip_path;
+                            }
+                            if frame.translate_x.is_some() {
+                                existing.translate_x = frame.translate_x;
                             }
                         } else {
                             frames.push(frame);
@@ -522,9 +536,9 @@ pub(super) fn clip_value(value: &lightningcss::properties::masking::ClipPath<'_>
         use lightningcss::values::length::LengthValue;
         use lightningcss::values::percentage::DimensionPercentage;
         match value {
-            DimensionPercentage::Percentage(value) => Some(ClipLength::Percent(value.0 as f32)),
+            DimensionPercentage::Percentage(value) => Some(MotionLength::Percent(value.0 as f32)),
             DimensionPercentage::Dimension(LengthValue::Px(value)) => {
-                Some(ClipLength::Px(*value as f32))
+                Some(MotionLength::Px(*value as f32))
             }
             _ => None,
         }
@@ -545,12 +559,32 @@ pub(super) fn clip_value(value: &lightningcss::properties::masking::ClipPath<'_>
     })
 }
 
+pub(super) fn transform_translate_x(
+    value: &lightningcss::properties::transform::TransformList,
+) -> Option<MotionLength> {
+    use lightningcss::properties::transform::Transform;
+    use lightningcss::values::length::LengthValue;
+    use lightningcss::values::percentage::DimensionPercentage;
+
+    let [Transform::TranslateX(value)] = value.0.as_slice() else {
+        return None;
+    };
+    match value {
+        DimensionPercentage::Percentage(value) => Some(MotionLength::Percent(value.0 as f32)),
+        DimensionPercentage::Dimension(LengthValue::Px(value)) => {
+            Some(MotionLength::Px(*value as f32))
+        }
+        _ => None,
+    }
+}
+
 fn sample_paint(
     frames: &[PaintKeyframe],
     progress: f32,
     timing: &lightningcss::values::easing::EasingFunction,
     base_opacity: f32,
     base_clip: ClipValue,
+    base_translate_x: MotionLength,
 ) -> PaintSample {
     PaintSample {
         opacity: sample_channel(
@@ -569,6 +603,14 @@ fn sample_paint(
             base_clip,
             |frame| frame.clip_path,
             interpolate_clip,
+        ),
+        translate_x: sample_channel(
+            frames,
+            progress,
+            timing,
+            base_translate_x,
+            |frame| frame.translate_x,
+            interpolate_motion_length,
         ),
     }
 }
@@ -613,16 +655,34 @@ fn sample_channel<T: Copy>(
     }
 }
 
+fn interpolate_motion_length(
+    from: MotionLength,
+    to: MotionLength,
+    progress: f32,
+) -> MotionLength {
+    match (from, to) {
+        (MotionLength::Percent(from), MotionLength::Percent(to)) => {
+            MotionLength::Percent(from + (to - from) * progress)
+        }
+        (MotionLength::Px(from), MotionLength::Px(to)) => {
+            MotionLength::Px(from + (to - from) * progress)
+        }
+        _ => {
+            if progress < 0.5 { from } else { to }
+        }
+    }
+}
+
 fn interpolate_clip(from: ClipValue, to: ClipValue, progress: f32) -> ClipValue {
     let (ClipValue::Inset(from), ClipValue::Inset(to)) = (from, to) else {
         return if progress < 0.5 { from } else { to };
     };
-    let edge = |from: ClipLength, to: ClipLength| match (from, to) {
-        (ClipLength::Percent(from), ClipLength::Percent(to)) => {
-            Some(ClipLength::Percent(from + (to - from) * progress))
+    let edge = |from: MotionLength, to: MotionLength| match (from, to) {
+        (MotionLength::Percent(from), MotionLength::Percent(to)) => {
+            Some(MotionLength::Percent(from + (to - from) * progress))
         }
-        (ClipLength::Px(from), ClipLength::Px(to)) => {
-            Some(ClipLength::Px(from + (to - from) * progress))
+        (MotionLength::Px(from), MotionLength::Px(to)) => {
+            Some(MotionLength::Px(from + (to - from) * progress))
         }
         _ => None,
     };

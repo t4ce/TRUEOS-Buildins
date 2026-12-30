@@ -869,12 +869,12 @@ mod tests {
         );
     }
     #[test]
-    fn opacity_and_clip_animation_playback_reaches_layout_with_block_glyphs() {
+    fn translate_and_opacity_animation_reaches_layout_with_block_glyphs() {
         let doc = rp5::parse("<pre id='logo'>\u{2588}\u{2591}\u{2592}\u{2593}</pre>");
         let mut css = css::Css::default();
         css.add_sheet(
             lightningcss::stylesheet::StyleSheet::parse(
-                "#logo{width:48px;opacity:0;clip-path:inset(0 100% 0 0);animation:reveal 1.5s cubic-bezier(.23,.73,.76,.26);animation-fill-mode:forwards}\n@keyframes reveal{100%{clip-path:inset(0 0 0 0);opacity:1}10%{clip-path:inset(0 100% 0 0);opacity:0}}",
+                "#logo{opacity:0;transform:translateX(-24px);animation:reveal 1.5s cubic-bezier(.23,.73,.76,.26) forwards}\n@keyframes reveal{0%,10%{transform:translateX(-24px);opacity:0}100%{transform:translateX(0);opacity:1}}",
                 Default::default(),
             )
             .unwrap()
@@ -886,19 +886,50 @@ mod tests {
         assert_eq!(revealing.text_runs.len(), 1);
         assert!(revealing.text_runs[0].color[3] > 0);
         assert!(revealing.text_runs[0].color[3] < 255);
-        assert!(revealing.text_runs[0].clip.is_some());
-        assert!(
-            revealing.text_runs[0].clip.unwrap()[2] < revealing.text_runs[0].advance_px
-        );
         let finished = layout::compute_at(&doc, &css, (1280, 720), 1600.0).unwrap();
         assert_eq!(finished.text_runs.len(), 1);
         assert_eq!(finished.text_runs[0].color[3], 255);
+        assert!(revealing.text_runs[0].x < finished.text_runs[0].x);
+        assert_eq!(finished.text_runs[0].clip, None);
         assert_eq!(
             finished.text_runs[0].text,
             "\u{2588}\u{2591}\u{2592}\u{2593}"
         );
         assert_eq!(finished.animation_end_ms, Some(1500.0));
         assert!(finished.svg.contains("\u{2588}\u{2591}\u{2592}\u{2593}"));
+    }
+    #[test]
+    fn titled_links_reserve_both_tooltip_lines_for_the_atlas() {
+        let (_, output) = export(
+            "<a href='/calculator.bp' title='SHA-256 8bdd67a147661ea32bf6cc91b4680e63a7d1efef43ae6019980ee1c69590ffe5'>calculator.bp</a>",
+            "",
+        );
+        let lines: Vec<_> = output
+            .tooltip_runs
+            .iter()
+            .map(|run| run.text.as_str())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0], "SHA-256");
+        assert_eq!(
+            lines[1],
+            "8bdd67a147661ea32bf6cc91b4680e63a7d1efef43ae6019980ee1c69590ffe5"
+        );
+    }
+    #[test]
+    fn apps_grid_places_the_catalog_in_three_columns() {
+        let (_, output) = export(
+            "<ul><li>one.bp</li><li>two.bp</li><li>three.bp</li><li>four.bp</li><li>five.bp</li><li>six.bp</li></ul>",
+            "ul{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px 24px;padding-left:28px;margin:0}li{margin:0;min-width:0}",
+        );
+        let mut columns: Vec<i32> = output
+            .text_runs
+            .iter()
+            .map(|run| run.x.round() as i32)
+            .collect();
+        columns.sort_unstable();
+        columns.dedup();
+        assert_eq!(columns.len(), 3, "text runs should occupy three grid columns");
     }
     #[test]
     fn inherited_visibility_can_be_overridden_by_a_visible_child() {

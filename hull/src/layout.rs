@@ -2,7 +2,7 @@
 #[cfg(target_os = "trueos")]
 use num_traits::Float;
 use alloc::{string::{String, ToString}, vec::Vec, borrow::ToOwned, format, vec};
-use super::css::{ClipInset, ClipValue, Css};
+use super::css::{ClipInset, ClipValue, Css, MotionLength};
 use crate::selectors::{MatchDom, matches_components};
 #[path = "custom_properties.rs"]
 mod custom_properties;
@@ -56,6 +56,8 @@ pub(super) struct Export {
     pub button_boxes: Vec<ButtonBox>,
     pub line_extent: (u32, u32),
     pub text_runs: Vec<TextRun>,
+    /// All possible link-title glyphs, retained so hover needs no new atlas upload.
+    pub tooltip_runs: Vec<TextRun>,
     /// Frozen content boxes. Image completion changes paint only.
     pub image_boxes: Vec<ImageBox>,
     pub link_boxes: Vec<LinkBox>,
@@ -118,6 +120,7 @@ const PAGE_TEXT_SCALE: f32 = 2.0;
 const DEFAULT_FONT_SIZE: f32 = INITIAL_FONT_SIZE * PAGE_TEXT_SCALE;
 
 /// The same baseline and textLength geometry written into the SVG snapshot.
+#[derive(Clone)]
 pub(super) struct TextRun {
     pub text: String,
     pub x: f32,
@@ -497,6 +500,7 @@ fn export(
     let mut fragments: Vec<Vec<BoxRect>> = vec![vec![]; document.nodes.len()];
     let mut text_svg = String::new();
     let mut text_runs = Vec::new();
+    let mut tooltip_runs = Vec::new();
     let mut image_boxes = Vec::new();
     let mut link_boxes = Vec::new();
     let mut pending = vec![(root, 0.0f32, 0.0f32)];
@@ -521,6 +525,28 @@ fn export(
                             rect: [left, top, box_layout.size.width, box_layout.size.height],
                             hover_color: None,
                         });
+                        if node == id
+                            && let Some(title) = document
+                                .element(id)
+                                .and_then(|(_, _, attrs)| {
+                                    attrs.iter().find(|attr| {
+                                        attr.namespace.is_none() && attr.name == "title"
+                                    })
+                                })
+                                .map(|attr| attr.value.as_str())
+                        {
+                            for line in tooltip_lines(title) {
+                                tooltip_runs.push(TextRun {
+                                    advance_px: estimate_text_width(&line, 14.0),
+                                    text: line,
+                                    x: 0.0,
+                                    baseline_y: 0.0,
+                                    size_px: 14.0,
+                                    color: [220, 220, 224, 255],
+                                    clip: None,
+                                });
+                            }
+                        }
                     }
                 }
                 if document.name(id) == "img" && text_metrics[id].paints() {
@@ -558,6 +584,7 @@ fn export(
                         },
                         None => None,
                     };
+                    let translate_x = translation_x(context.metrics.translate, &fragments);
                     let line_height = context.metrics.line_height.used(context.metrics.font_size);
                     // Pixel snapping must not change the line breaks chosen
                     // during measurement (e.g. 75.6px becoming a 75px box).
@@ -572,12 +599,13 @@ fn export(
                             + line_index as f32 * line_height
                             + (line_height - context.metrics.font_size) / 2.0
                             + context.metrics.font_size * 0.8;
+                        let x = left + translate_x;
                         let length = estimate_text_width(line, context.metrics.font_size);
                         if let Some(node) = link_owners[id] {
                             link_boxes.push(LinkBox {
                                 node,
                                 rect: [
-                                    left,
+                                    x,
                                     top + line_index as f32 * line_height,
                                     length,
                                     line_height,
@@ -589,14 +617,14 @@ fn export(
                         let [r, g, b, a] = color;
                         let _ = write!(
                             text_svg,
-                            "<text x=\"{left}\" y=\"{y}\" font-size=\"{}\" font-family=\"monospace\" fill=\"#{r:02x}{g:02x}{b:02x}\" fill-opacity=\"{}\" xml:space=\"preserve\" textLength=\"{length}\" lengthAdjust=\"spacingAndGlyphs\">{}</text>",
+                            "<text x=\"{x}\" y=\"{y}\" font-size=\"{}\" font-family=\"monospace\" fill=\"#{r:02x}{g:02x}{b:02x}\" fill-opacity=\"{}\" xml:space=\"preserve\" textLength=\"{length}\" lengthAdjust=\"spacingAndGlyphs\">{}</text>",
                             context.metrics.font_size,
                             f32::from(a) / 255.0,
                             xml_escape(line)
                         );
                         text_runs.push(TextRun {
                             text: line.clone(),
-                            x: left,
+                            x,
                             baseline_y: y,
                             size_px: context.metrics.font_size,
                             advance_px: length,
@@ -669,8 +697,15 @@ fn export(
                     None => None,
                 };
                 let paint_color = |color| text_metrics[id].paint_color(color);
+                let translate_x = translation_x(text_metrics[id].translate, &fragments);
                 if let Some(rect) = rect {
-                    rectangles.push((id, rect.left, rect.top, rect.width, rect.height));
+                    let painted_rect = [
+                        rect.left + translate_x,
+                        rect.top,
+                        rect.width,
+                        rect.height,
+                    ];
+                    rectangles.push((id, painted_rect[0], painted_rect[1], painted_rect[2], painted_rect[3]));
                     if !hidden[id]
                         && !contents[id]
                         && document.element(id).is_some_and(|(tag, _, attrs)| {
@@ -686,7 +721,7 @@ fn export(
                         })
                     {
                         button_boxes.push(ButtonBox {
-                            rect: [rect.left, rect.top, rect.width, rect.height],
+                            rect: painted_rect,
                             border_color: paint_color(text_metrics[id].border_color),
                         });
                     }
@@ -696,7 +731,7 @@ fn export(
                         .any(|width| *width != taffy::style::LengthPercentage::from_length(0.0))
                     {
                         border_quads.push(BorderQuad {
-                            rect: [rect.left, rect.top, rect.width, rect.height],
+                            rect: painted_rect,
                             color: paint_color(text_metrics[id].border_color),
                             radii: text_metrics[id].border_radii.map(|[x, y]| {
                                 [
@@ -709,7 +744,12 @@ fn export(
                 }
                 if Some(id) != canvas_node && !contents[id] && text_metrics[id].background[3] != 0 {
                     for rect in &fragments[id] {
-                        let rect = [rect.left, rect.top, rect.width, rect.height];
+                        let rect = [
+                            rect.left + translate_x,
+                            rect.top,
+                            rect.width,
+                            rect.height,
+                        ];
                         let rect = clip.map_or(Some(rect), |clip| intersect_rect(rect, clip));
                         let Some(rect) = rect else {
                             continue;
@@ -757,7 +797,7 @@ fn export(
             }
         }
         serde_json::to_string_pretty(
-        &serde_json::json!({"engine":"taffy","engine_version":"0.15.0","viewport":{"width":viewport.0,"height":viewport.1},"units":"layout units; non-text CSS lengths map 1:1 for compatibility; SVG uses the same numeric coordinates","page_text_scale":PAGE_TEXT_SCALE,"canvas_color":canvas_color,"default_font_size":DEFAULT_FONT_SIZE,"coordinates":"absolute layout units; right/bottom are rectangle edges, not CSS insets","text_metrics":"synthetic monospace cell metrics: advance is font-size * 6/11; normal line height equals font size; default font size is 22 layout units after page text scaling; no font shaping","limitations":["CSS animations support opacity and inset clip-path for text and solid paint; other properties and transitions are not implemented","partial opacity is flattened into child paint; isolated group compositing is not implemented","text widths and wrapping use synthetic monospace metrics; no font shaping","dynamic pseudo-classes, pseudo-elements, :has and namespace selectors are not implemented","media conditions cover viewport sizes and orientation; device preference queries, named grid lines, automatic grid repetition, cascade layers and supports conditions are not implemented","inline flow uses approximate flex line boxes; nested inline boxes may wrap as a single item; no complete browser default stylesheet"],"unsupported_rule_count":unsupported_rules,"properties_not_used_for_layout":unused,"nodes":rows}),
+        &serde_json::json!({"engine":"taffy","engine_version":"0.15.0","viewport":{"width":viewport.0,"height":viewport.1},"units":"layout units; non-text CSS lengths map 1:1 for compatibility; SVG uses the same numeric coordinates","page_text_scale":PAGE_TEXT_SCALE,"canvas_color":canvas_color,"default_font_size":DEFAULT_FONT_SIZE,"coordinates":"absolute layout units; right/bottom are rectangle edges, not CSS insets","text_metrics":"synthetic monospace cell metrics: advance is font-size * 6/11; normal line height equals font size; default font size is 22 layout units after page text scaling; no font shaping","limitations":["CSS animations support opacity, translateX and inset clip-path for text and solid paint; other properties and transitions are not implemented","partial opacity is flattened into child paint; isolated group compositing is not implemented","text widths and wrapping use synthetic monospace metrics; no font shaping","dynamic pseudo-classes, pseudo-elements, :has and namespace selectors are not implemented","media conditions cover viewport sizes and orientation; device preference queries, named grid lines, automatic grid repetition, cascade layers and supports conditions are not implemented","inline flow uses approximate flex line boxes; nested inline boxes may wrap as a single item; no complete browser default stylesheet"],"unsupported_rule_count":unsupported_rules,"properties_not_used_for_layout":unused,"nodes":rows}),
     )?
     } else {
         String::new()
@@ -790,6 +830,7 @@ fn export(
         button_boxes,
         line_extent: (viewport.0, extent.ceil() as u32),
         text_runs,
+        tooltip_runs,
         image_boxes,
         link_boxes,
         animation_end_ms,
@@ -933,6 +974,8 @@ struct TextMetrics {
     opacity: f32,
     /// The nearest clip-path on this node or an ancestor.
     clip: Option<ClipRef>,
+    /// A paint-only translation from this node or its nearest transformed ancestor.
+    translate: Option<TranslateRef>,
     // Visibility is inherited, but a child may explicitly become visible.
     visibility_hidden: bool,
 }
@@ -941,6 +984,12 @@ struct TextMetrics {
 struct ClipRef {
     owner: HtmlId,
     inset: ClipInset,
+}
+
+#[derive(Clone, Copy)]
+struct TranslateRef {
+    owner: HtmlId,
+    value: MotionLength,
 }
 
 struct TextMeasureContext {
@@ -979,6 +1028,7 @@ impl Default for TextMetrics {
             border_radii: [[Radius::default(); 2]; 4],
             opacity: 1.0,
             clip: None,
+            translate: None,
             visibility_hidden: false,
         }
     }
@@ -993,6 +1043,47 @@ impl TextMetrics {
         let alpha = (f32::from(color[3]) * self.opacity.clamp(0.0, 1.0) + 0.5) as u8;
         [color[0], color[1], color[2], alpha]
     }
+}
+
+pub(super) fn tooltip_lines(title: &str) -> Vec<String> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Vec::new();
+    }
+    if let Some(hash) = title.strip_prefix("SHA-256 ") {
+        return vec!["SHA-256".to_owned(), hash.to_owned()];
+    }
+
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in title.split_whitespace() {
+        if !line.is_empty() && line.len() + 1 + word.len() > 56 {
+            lines.push(core::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+        while line.len() > 64 {
+            let split = line
+                .char_indices()
+                .take_while(|(index, _)| *index <= 64)
+                .map(|(index, _)| index)
+                .last()
+                .unwrap_or(0)
+                .max(1);
+            let rest = line.split_off(split);
+            lines.push(line);
+            line = rest;
+        }
+        if lines.len() >= 4 {
+            break;
+        }
+    }
+    if !line.is_empty() && lines.len() < 5 {
+        lines.push(line);
+    }
+    lines
 }
 
 pub(super) fn estimate_text_width(text: &str, font_size: f32) -> f32 {
@@ -1091,6 +1182,7 @@ fn apply_css<'a>(
     let mut border_color_winner = None;
     let mut opacity_winner = None;
     let mut clip_winner = None;
+    let mut translate_winner = None;
     struct PendingAnimation<'a> {
         name: Option<&'a str>,
         duration_ms: f32,
@@ -1122,6 +1214,9 @@ fn apply_css<'a>(
             Property::LineHeight(value) => line_height_winner = Some(value),
             Property::Opacity(value) => opacity_winner = Some(value.0),
             Property::ClipPath(value, _) => clip_winner = Some(super::css::clip_value(value)),
+            Property::Transform(value, _) => {
+                translate_winner = super::css::transform_translate_x(value);
+            }
             Property::Animation(animations, _) => {
                 pending_animations.clear();
                 for animation in animations {
@@ -1214,6 +1309,7 @@ fn apply_css<'a>(
     }
     let mut own_opacity = opacity_winner.unwrap_or(1.0).clamp(0.0, 1.0);
     let mut own_clip = clip_winner;
+    let mut own_translate = translate_winner;
     for animation in pending_animations {
         if !animation.running {
             continue;
@@ -1239,12 +1335,16 @@ fn apply_css<'a>(
             animation.fills_forwards,
             own_opacity,
             own_clip.unwrap_or(ClipValue::None),
+            own_translate.unwrap_or(MotionLength::Px(0.0)),
         ) {
             if let Some(opacity) = sample.opacity {
                 own_opacity = opacity;
             }
             if let Some(clip_path) = sample.clip_path {
                 own_clip = Some(clip_path);
+            }
+            if let Some(translate_x) = sample.translate_x {
+                own_translate = Some(translate_x);
             }
         }
     }
@@ -1253,6 +1353,9 @@ fn apply_css<'a>(
     text_metrics.opacity = (text_metrics.opacity * own_opacity).clamp(0.0, 1.0);
     if let Some(ClipValue::Inset(inset)) = own_clip {
         text_metrics.clip = Some(ClipRef { owner: id, inset });
+    }
+    if let Some(value) = own_translate {
+        text_metrics.translate = Some(TranslateRef { owner: id, value });
     }
     if let Some(value) = color_winner {
         if let Ok(lightningcss::values::color::CssColor::RGBA(value)) = value.to_rgb() {
@@ -2283,6 +2386,17 @@ fn intersect_rect(a: [f32; 4], b: [f32; 4]) -> Option<[f32; 4]> {
     let bottom = (a[1] + a[3]).min(b[1] + b[3]);
     (right > left && bottom > top).then_some([left, top, right - left, bottom - top])
 }
+
+fn translation_x(translate: Option<TranslateRef>, fragments: &[Vec<BoxRect>]) -> f32 {
+    let Some(translate) = translate else {
+        return 0.0;
+    };
+    let Some(fragments) = fragments.get(translate.owner) else {
+        return 0.0;
+    };
+    BoxRect::bounds(fragments)
+        .map_or(0.0, |reference| translate.value.resolve(reference.width))
+}
 fn xml_escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -2448,6 +2562,7 @@ fn used_for_layout(name: &str) -> bool {
             | "animation-delay"
             | "animation-fill-mode"
             | "clip-path"
+            | "transform"
             | "visibility"
             | "line-height"
             | "text-align"

@@ -772,6 +772,27 @@ class SharedKernelSources(unittest.TestCase):
                 source.write_text("changed engine")
                 self.assertNotEqual(before, build.source_digest(root / "TRUEOS"))
 
+    def test_shared_v_vendor_dependency_keeps_its_owner(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            builtins = root / "TRUEOS-Buildins"
+            manifest = builtins / "edit/crates/stdext/Cargo.toml"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text(
+                '[dependencies]\n'
+                'infer={path="../../../../TRUEOS-V/vendor/infer"}\n'
+            )
+            infer = root / "TRUEOS-V/vendor/infer"
+            infer.mkdir(parents=True)
+            (infer / "Cargo.toml").write_text(
+                '[package]\nname="infer"\nversion="0.22.0-trueos.1"\n'
+            )
+            staged = root / "output/sources/edit/crates/stdext/Cargo.toml"
+            with patch.object(build, "ROOT", builtins):
+                text = build.staged_manifest(staged, manifest).decode()
+            self.assertIn(str(infer), text)
+            self.assertNotIn(str(root / "TRUEOS/vendor/infer"), text)
+
     def test_nested_staging_and_external_dependency_fingerprint(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

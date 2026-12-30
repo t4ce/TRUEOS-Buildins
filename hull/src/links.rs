@@ -3,7 +3,7 @@
 use num_traits::Float;
 #[cfg(test)]
 use alloc::vec;
-use alloc::{string::String, vec::Vec, format};
+use alloc::{borrow::ToOwned, string::String, vec::Vec, format};
 use super::{layout::LinkBox, shellio, viewport::Viewport};
 use rp5::Document;
 use hashbrown::HashMap;
@@ -13,7 +13,15 @@ use url::Url;
 pub(super) struct Links {
     boxes: Vec<LinkBox>,
     targets: HashMap<rp5::NodeId, LinkAction>,
+    titles: HashMap<rp5::NodeId, String>,
     pressed: HashMap<Option<u64>, (LinkAction, f64, f64)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct HoverTooltip {
+    pub title: String,
+    /// Visible anchor fragment in frame coordinates.
+    pub anchor: [f32; 4],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +67,19 @@ impl Links {
             }
         }
         for hit in &links.boxes {
+            if !links.titles.contains_key(&hit.node)
+                && let Some(title) = document
+                    .element(hit.node)
+                    .and_then(|(_, _, attributes)| {
+                        attributes.iter().find(|attribute| {
+                            attribute.namespace.is_none() && attribute.name == "title"
+                        })
+                    })
+                    .map(|attribute| attribute.value.trim())
+                    .filter(|title| !title.is_empty())
+            {
+                links.titles.insert(hit.node, title.to_owned());
+            }
             if links.targets.contains_key(&hit.node) {
                 continue;
             }
@@ -92,6 +113,21 @@ impl Links {
                 && y < f64::from(top + height))
             .then(|| self.targets.get(&hit.node))
             .flatten()
+        })
+    }
+
+    pub fn tooltip_at(&self, x: f64, y: f64, viewport: &Viewport) -> Option<HoverTooltip> {
+        self.boxes.iter().rev().find_map(|hit| {
+            let title = self.titles.get(&hit.node)?;
+            let anchor = viewport.clip_rect(hit.rect)?;
+            (x >= f64::from(anchor[0])
+                && x < f64::from(anchor[0] + anchor[2])
+                && y >= f64::from(anchor[1])
+                && y < f64::from(anchor[1] + anchor[3]))
+                .then(|| HoverTooltip {
+                    title: title.clone(),
+                    anchor,
+                })
         })
     }
 
@@ -283,6 +319,33 @@ mod tests {
                 .button(Some(1), false, 30.0, 45.0, &viewport)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn titled_link_exposes_its_visible_tooltip_anchor() {
+        let document = rp5::parse(
+            "<a href='/app.bp' title='SHA-256 abc123'>app.bp</a>",
+        );
+        let node = (0..document.nodes.len())
+            .find(|&id| document.name(id) == "a")
+            .unwrap();
+        let links = Links::new(
+            &document,
+            vec![LinkBox {
+                node,
+                rect: [20.0, 100.0, 80.0, 22.0],
+                hover_color: None,
+            }],
+            "https://example.test/apps",
+        );
+        let mut viewport = Viewport::default();
+        viewport.resize_with_origin(200, 100, 0, 20);
+        viewport.set_document(200, 400);
+        viewport.scroll_by(0.0, 80.0);
+        let tooltip = links.tooltip_at(30.0, 45.0, &viewport).unwrap();
+        assert_eq!(tooltip.title, "SHA-256 abc123");
+        assert_eq!(tooltip.anchor, [20.0, 40.0, 80.0, 22.0]);
+        assert!(links.tooltip_at(150.0, 45.0, &viewport).is_none());
     }
 
     #[test]

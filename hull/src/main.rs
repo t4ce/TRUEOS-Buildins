@@ -72,6 +72,8 @@ struct Hull {
     render_atlas: Option<render::RenderAtlas>,
     atlas_request: Option<render::AtlasRequest>,
     links: links::Links,
+    pointer: Option<(f64, f64)>,
+    tooltip: Option<links::HoverTooltip>,
     layout_export: Option<layout::Export>,
     viewport: viewport::Viewport,
     shift_scroll: bool,
@@ -107,11 +109,30 @@ struct DownloadSubmission {
 }
 
 impl Hull {
+    fn refresh_tooltip(&mut self) {
+        let next = self
+            .pointer
+            .and_then(|(x, y)| self.links.tooltip_at(x, y, &self.viewport));
+        if next == self.tooltip {
+            return;
+        }
+        self.tooltip = next;
+        if self.layout_export.is_some() {
+            self.scene_dirty = true;
+            self.frame_dirty = true;
+            self.redraw_reason = "hover";
+            if let Some(window) = &self.window {
+                window.request_redraw();
+            }
+        }
+    }
+
     fn note_scroll(&mut self, changed: bool) -> bool {
         if !changed {
             return false;
         }
         self.links.cancel();
+        self.refresh_tooltip();
         self.scene_dirty = true;
         self.frame_dirty = true;
         self.redraw_reason = "scroll";
@@ -283,6 +304,7 @@ impl Hull {
                     javascript_input::discard(window.as_ref());
                 }
                 self.links = links::Links::default();
+                self.tooltip = None;
                 self.html = None;
                 self.document = None;
                 self.css = css::Css::default();
@@ -799,13 +821,19 @@ impl ApplicationHandler for Hull {
                         height: image.size.1,
                     })
                     .collect();
+                let atlas_runs: Vec<_> = layout
+                    .text_runs
+                    .iter()
+                    .chain(&layout.tooltip_runs)
+                    .cloned()
+                    .collect();
                 let needs_atlas = self.render_atlas.as_ref()
                     .is_none_or(|atlas| {
-                        !atlas.covers_runs(&layout.text_runs)
+                        !atlas.covers_runs(&atlas_runs)
                             || !atlas.covers_images(&image_sources)
                     });
                 if needs_atlas && self.atlas_request.is_none() {
-                    match render::RenderAtlas::request(&layout.text_runs, &image_sources) {
+                    match render::RenderAtlas::request(&atlas_runs, &image_sources) {
                         Ok(request) => self.atlas_request = Some(request),
                         Err(error) => crate::logging::log(
                             logl::level::WARN,
@@ -818,6 +846,7 @@ impl ApplicationHandler for Hull {
                     &self.viewport,
                     self.render_atlas.as_ref(),
                     &scene_images,
+                    self.tooltip.as_ref(),
                 );
                 if self.static_scene.dropped != 0 {
                     crate::logging::log(
@@ -845,6 +874,8 @@ impl ApplicationHandler for Hull {
                 layout.json = String::new();
                 self.layout_export = Some(layout);
                 self.scene_dirty = false;
+                self.tooltip = None;
+                self.refresh_tooltip();
                 self.frame_dirty = true;
                 self.redraw_reason = "layout";
                 if let Some(window) = &self.window {
@@ -906,6 +937,7 @@ impl ApplicationHandler for Hull {
                 }
                 self.pending_publish = false;
                 self.links.cancel();
+                self.tooltip = None;
                 self.frame_dirty = true;
                 self.redraw_reason = "resize";
                 self.viewport.resize(size.width, size.height);
@@ -933,6 +965,9 @@ impl ApplicationHandler for Hull {
                     position.x,
                     position.y,
                 );
+                self.pointer = (position.x.is_finite() && position.y.is_finite())
+                    .then_some((position.x, position.y));
+                self.refresh_tooltip();
                 Ok(())
             }
             WindowEvent::PointerButton {
@@ -962,6 +997,8 @@ impl ApplicationHandler for Hull {
             }
             WindowEvent::Focused(false) | WindowEvent::PointerLeft { .. } => {
                 self.links.cancel();
+                self.pointer = None;
+                self.refresh_tooltip();
                 Ok(())
             }
             WindowEvent::ModifiersChanged(modifiers) => {
@@ -1020,6 +1057,7 @@ impl ApplicationHandler for Hull {
                             &self.viewport,
                             self.render_atlas.as_ref(),
                             &images,
+                            self.tooltip.as_ref(),
                         )
                     });
                     if let Some(scene) = scene {

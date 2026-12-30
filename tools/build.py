@@ -331,6 +331,12 @@ def validate_dependency_alignment(name: str, manifest: Path, doc: dict, packages
 def dependency_path(relative: str, original: Path, staged: Path, app_root: Path):
     if relative.endswith("/api"):
         return ROOT / "vendor/trueos"
+    # Shared V vendors (notably content identity) belong to TRUEOS-V. Handle
+    # that owner before the generic vendor fallback, which targets the kernel
+    # platform vendor tree.
+    if "/TRUEOS-V/vendor/" in relative:
+        suffix = relative.split("/TRUEOS-V/vendor/", 1)[1]
+        return ROOT.parent / "TRUEOS-V/vendor" / suffix
     if "/vendor/" in relative:
         suffix = relative.split("/vendor/", 1)[1]
         dest = ROOT / "vendor" / suffix
