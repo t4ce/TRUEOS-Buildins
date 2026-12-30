@@ -67,6 +67,11 @@ pub mod logl {
     }
     pub fn log(_: u32, _: std::fmt::Arguments<'_>) {}
 }
+pub mod logging {
+    pub fn log(level: u32, message: core::fmt::Arguments<'_>) {
+        crate::logl::log(level, message);
+    }
+}
 
 #[cfg(test)]
 mod console_tests;

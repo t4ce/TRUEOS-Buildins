@@ -20,6 +20,7 @@ uintptr_t hull_quickjs_pointer_round_trip(uintptr_t bits) {
 
 #define CONSOLE_CAPACITY 64
 #define CONSOLE_BYTES 4096
+#define MICROTASK_CAPACITY 256
 #define HOST_JSON_BYTES (1024 * 1024)
 typedef struct ConsoleRecord {
     int level;
@@ -63,10 +64,52 @@ typedef struct HullQuickJs {
     int (*normalize)(void *, const char *, const char *, const char **, size_t *);
     void *normalize_opaque;
     HullRejection rejections[32];
+    size_t pending_microtasks;
     JSInterruptHandler *interrupt;
     void *interrupt_opaque;
     char error[8192];
 } HullQuickJs;
+
+static JSValue hull_throw_quota(JSContext *ctx, const char *message) {
+    JSValue error = JS_NewError(ctx);
+    if (JS_IsException(error)) return error;
+    JS_DefinePropertyValueStr(ctx, error, "name",
+                              JS_NewString(ctx, "QuotaExceededError"),
+                              JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+    JS_DefinePropertyValueStr(ctx, error, "message", JS_NewString(ctx, message),
+                              JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+    return JS_Throw(ctx, error);
+}
+
+static JSValue hull_microtask_job(JSContext *ctx, int argc, JSValueConst *argv) {
+    HullQuickJs *engine = JS_GetContextOpaque(ctx);
+    if (engine && engine->pending_microtasks > 0) engine->pending_microtasks--;
+    if (argc < 1) return JS_UNDEFINED;
+    return JS_Call(ctx, argv[0], JS_UNDEFINED, 0, NULL);
+}
+
+static JSValue queue_microtask(JSContext *ctx, JSValueConst this_val,
+                               int argc, JSValueConst *argv) {
+    HullQuickJs *engine = JS_GetContextOpaque(ctx);
+    (void)this_val;
+    if (argc < 1 || !JS_IsFunction(ctx, argv[0]))
+        return JS_ThrowTypeError(ctx, "queueMicrotask requires a function");
+    if (!engine) return JS_ThrowInternalError(ctx, "microtask queue is unavailable");
+    if (engine->pending_microtasks >= MICROTASK_CAPACITY)
+        return hull_throw_quota(ctx, "queueMicrotask pending quota exceeded");
+    if (JS_EnqueueJob(ctx, hull_microtask_job, 1, argv) < 0) return JS_EXCEPTION;
+    engine->pending_microtasks++;
+    return JS_UNDEFINED;
+}
+
+static int hull_install_microtasks(JSContext *context) {
+    JSValue global = JS_GetGlobalObject(context);
+    int status = JS_SetPropertyStr(
+        context, global, "queueMicrotask",
+        JS_NewCFunction(context, queue_microtask, "queueMicrotask", 1));
+    JS_FreeValue(context, global);
+    return status;
+}
 
 void *hull_quickjs_new(size_t heap_limit, size_t stack_limit,
                       JSInterruptHandler *interrupt, void *opaque) {
@@ -84,6 +127,12 @@ void *hull_quickjs_new(size_t heap_limit, size_t stack_limit,
     engine->context = JS_NewContext(engine->runtime);
     if (!engine->context) { JS_FreeRuntime(engine->runtime); free(engine); return NULL; }
     JS_SetContextOpaque(engine->context, engine);
+    if (hull_install_microtasks(engine->context) < 0) {
+        JS_FreeContext(engine->context);
+        JS_FreeRuntime(engine->runtime);
+        free(engine);
+        return NULL;
+    }
     return engine;
 }
 

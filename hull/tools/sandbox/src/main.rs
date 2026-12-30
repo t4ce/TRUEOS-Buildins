@@ -50,9 +50,6 @@ pub mod ui4_winit {
     }
 }
 
-#[path = "../../../src/buttons.rs"]
-mod buttons;
-
 #[path = "../../../src/resource_url.rs"]
 mod resource_url;
 #[path = "../../../src/css.rs"]
@@ -91,6 +88,11 @@ pub mod logl {
     }
     pub fn take() -> Vec<String> {
         LOGS.with(|logs| logs.borrow_mut().drain(..).collect())
+    }
+}
+pub mod logging {
+    pub fn log(level: u32, message: core::fmt::Arguments<'_>) {
+        crate::logl::log(level, message);
     }
 }
 

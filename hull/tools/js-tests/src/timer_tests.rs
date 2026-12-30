@@ -223,3 +223,34 @@ fn either_clear_function_cancels_either_timer_kind_and_interval_faults_can_repea
     assert_eq!(faults.len(), 1);
     assert!(faults[0].contains("interval fault"));
 }
+
+#[test]
+fn queue_microtask_runs_at_the_promise_checkpoint_before_timers_and_next_scripts() {
+    let mut runtime = Runtime::start().unwrap();
+    begin(
+        &mut runtime,
+        33,
+        r#"<script>
+        console.log('script');
+        queueMicrotask(()=>{console.log('micro-a');queueMicrotask(()=>console.log('micro-a2'));});
+        Promise.resolve().then(()=>console.log('promise-b'));
+        queueMicrotask(()=>console.log('micro-c'));
+        setTimeout(()=>{console.log('timer');Promise.resolve().then(()=>console.log('timer-job'));},0);
+    </script><script>console.log('next')</script>"#,
+    );
+    let (_, reports) = snapshot(&mut runtime, 33);
+    success(&reports);
+    assert_eq!(
+        output(&reports),
+        [
+            "script",
+            "micro-a",
+            "promise-b",
+            "micro-c",
+            "micro-a2",
+            "next",
+            "timer",
+            "timer-job"
+        ]
+    );
+}

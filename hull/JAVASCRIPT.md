@@ -313,6 +313,17 @@ budget; timers never renew it or extend the first-render cutoff. Future timers
 do not hold the initial snapshot open; subsequent changes stay in the live DOM
 without requesting another layout or updating saved artifacts.
 
+`queueMicrotask(callback)` enqueues one callback in QuickJS's existing job
+list, the same FIFO used by Promise reactions. It runs at the existing Promise
+checkpoints after the current script or host callback, before the next source,
+timer or input record; a microtask that queues another joins the same drain.
+Callbacks receive no arguments and are invoked with `this` undefined, as in a
+browser, so non-strict callbacks still see the global object. At most 256
+`queueMicrotask` callbacks may be outstanding per realm; overflow throws an
+Error named `QuotaExceededError`. A throwing callback is reported as a job error
+and later queued microtasks still run. Promise reactions created by the engine
+remain in the same ordered queue and are not charged to the 256-callback box.
+
 ## Inline style admission
 
 Elements expose a lazy, same-object CSSStyleDeclaration through style. Camel-case
