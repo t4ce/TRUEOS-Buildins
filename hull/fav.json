@@ -4,6 +4,6 @@
   { "label": "Text and borders", "url": "https://www.google.de" },
   { "label": "Wikipedia", "url": "https://en.wikipedia.org/wiki/3D_projection" },
   { "label": "Flow and forms", "url": "https://example.de/" },
-  { "label": "PeerTube home", "url": "https://joinpeertube.org/" },
+  { "label": "PeerTube Blender", "url": "https://video.blender.org/" },
   { "label": "PeerTube browse", "url": "https://joinpeertube.org/browse-content" }
 ]

@@ -188,6 +188,22 @@ impl Hull {
         }
     }
 
+    fn launch_catalog_app(&mut self, name: String) {
+        let script = format!("launch --sh3 {name}\n");
+        match vshell::launch_with_destination(
+            "apps",
+            &script,
+            vshell::LaunchDestination::Headless,
+        ) {
+            Ok(()) => shellio::linef(format_args!(
+                "hull: AppDB will verify, download and launch {name}"
+            )),
+            Err(code) => shellio::linef(format_args!(
+                "hull: could not start AppDB for {name} ({code})"
+            )),
+        }
+    }
+
     fn submit_download(&mut self, url: String, filename_hint: Option<String>) {
         self.submit_received(url, filename_hint, None);
     }
@@ -989,6 +1005,9 @@ impl ApplicationHandler for Hull {
                             links::LinkAction::Navigate(url) => self.launch_navigation(url),
                             links::LinkAction::Download { url, filename_hint } => {
                                 self.submit_download(url, filename_hint);
+                            }
+                            links::LinkAction::InstallApp { name } => {
+                                self.launch_catalog_app(name);
                             }
                         }
                     }

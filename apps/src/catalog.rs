@@ -311,6 +311,19 @@ mod tests {
     }
 
     #[test]
+    fn catalog_reads_archive_identity_from_hash_addressed_href_when_label_omits_suffix() {
+        let hash = "b".repeat(SHA256_HEX_LEN);
+        let html = alloc::format!(
+            "<li><a href=\"/apps/calculator.bp%C2%A7%C2%A7{hash}\">calculator</a></li>"
+        );
+        let apps = parse_online_apps(&html, OnlineCatalog::Apps);
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].name, "calculator");
+        assert_eq!(apps[0].archive_name, "calculator.bp");
+        assert_eq!(apps[0].sha256, hash);
+    }
+
+    #[test]
     fn rooted_and_absolute_probe_links_keep_their_destination() {
         assert_eq!(
             absolutize_online_url("/probes/tokio_mrt.bp", OnlineCatalog::Probes),

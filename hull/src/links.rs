@@ -31,6 +31,12 @@ pub(super) enum LinkAction {
         url: String,
         filename_hint: Option<String>,
     },
+    /// A hash-addressed Blueprint published by the TrueOS app catalog. Hull
+    /// hands this to Apps so it can re-run catalog verification and install the
+    /// complete dependency bundle before opening a new shell.
+    InstallApp {
+        name: String,
+    },
 }
 
 /// File links use the shared type catalogue locally; no network preflight.
@@ -87,7 +93,9 @@ impl Links {
                 .and_then(|href| base.join(href.trim()).ok())
                 .and_then(|url| shellio::page_url(url.as_str()).ok())
             {
-                let action = if has_download_attribute(document, hit.node) || download_url(&url) {
+                let action = if let Some(name) = published_app_name(&url) {
+                    LinkAction::InstallApp { name }
+                } else if has_download_attribute(document, hit.node) || download_url(&url) {
                     LinkAction::Download {
                         url,
                         filename_hint: download_hint(document, hit.node),
@@ -170,6 +178,70 @@ impl Links {
 
     pub fn cancel(&mut self) {
         self.pressed.clear();
+    }
+}
+
+/// Accept only the hash-addressed app links emitted by the TrueOS catalog.
+/// The returned name is the verified archive stem passed to Apps; Apps checks
+/// the current catalog digest again before installing or launching anything.
+pub(super) fn published_app_name(url: &str) -> Option<String> {
+    let url = Url::parse(url).ok()?;
+    if url.scheme() != "https"
+        || url.host_str() != Some("trueos.eu")
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let path = percent_decode(url.path())?;
+    let published = path.strip_prefix("/apps/")?;
+    if published.contains('/') || published.contains('\\') {
+        return None;
+    }
+    let (archive, sha256) = published.rsplit_once("\u{00a7}\u{00a7}")?;
+    let stem = archive
+        .strip_suffix(".bp")
+        .or_else(|| archive.strip_suffix(".BP"))?;
+    if stem.is_empty()
+        || stem.len() > 128
+        || !stem
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        || sha256.len() != 64
+        || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    Some(stem.to_owned())
+}
+
+fn percent_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut output = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let high = hex(bytes.get(index + 1).copied()?)?;
+            let low = hex(bytes.get(index + 2).copied()?)?;
+            output.push(high << 4 | low);
+            index += 3;
+        } else {
+            output.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(output).ok()
+}
+
+fn hex(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
     }
 }
 
@@ -295,6 +367,48 @@ mod tests {
             "https://example.test/page?file=installer.exe",
         ] {
             assert!(!download_url(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn hash_addressed_trueos_apps_route_to_verified_appdb_launch() {
+        let hash = "8bdd67a147661ea32bf6cc91b4680e63a7d1efef43ae6019980ee1c69590ffe5";
+        let document = rp5::parse(&format!(
+            "<a href='https://trueos.eu/apps/calculator.bp%C2%A7%C2%A7{hash}' title='SHA-256 {hash}'>calculator</a>"
+        ));
+        let node = (0..document.nodes.len())
+            .find(|&id| document.name(id) == "a")
+            .unwrap();
+        let mut links = Links::new(
+            &document,
+            vec![LinkBox {
+                node,
+                rect: [20.0, 100.0, 80.0, 22.0],
+                hover_color: None,
+            }],
+            "https://trueos.eu/apps",
+        );
+        let mut viewport = Viewport::default();
+        viewport.resize(200, 100);
+        viewport.set_document(200, 400);
+        viewport.scroll_by(0.0, 80.0);
+        links.button(Some(1), true, 30.0, 30.0, &viewport);
+        assert_eq!(
+            links.button(Some(1), false, 30.0, 30.0, &viewport),
+            Some(LinkAction::InstallApp {
+                name: "calculator".into()
+            })
+        );
+        for rejected in [
+            format!("http://trueos.eu/apps/calculator.bp§§{hash}"),
+            format!("https://cdn.trueos.eu/apps/calculator.bp§§{hash}"),
+            format!("https://trueos.eu/apps/nested/calculator.bp§§{hash}"),
+            format!("https://trueos.eu/apps/calculator.exe§§{hash}"),
+            format!("https://trueos.eu/apps/calculator.bp§§{}x", &hash[..63]),
+            format!("https://trueos.eu/apps/../calculator.bp§§{hash}"),
+            format!("https://trueos.eu/apps/calculator.bp§§{hash}?download=1"),
+        ] {
+            assert!(published_app_name(&rejected).is_none(), "{rejected}");
         }
     }
 
