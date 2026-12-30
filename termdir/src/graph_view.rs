@@ -16,7 +16,19 @@ use crate::{
 
 const HARD_MAX_DEPTH: usize = 256;
 const DEPTH_LEVELS: [usize; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
-const DEFAULT_DEPTH_LIMIT: usize = 4;
+const DEFAULT_DEPTH_LIMIT: usize = 3;
+const DEFAULT_COLUMN_GAP: i32 = 14;
+const ICON_PREFIX_CHARS: usize = 2; // icon + one separating space
+const DEFAULT_COLUMN_PITCH: usize = 120;
+const TRUNCATED_FILENAME_SUFFIX: &str = "...";
+// A full capped name (101 + "..." = 104 chars) plus the icon prefix (2) and
+// default gap (14) is a 120-column pitch. Spacing levels 6/10/14/18/22 then
+// land on a 4-column grid at 112/116/120/124/128 columns.
+const MAX_FILENAME_CHARS: usize = DEFAULT_COLUMN_PITCH
+    - ICON_PREFIX_CHARS
+    - DEFAULT_COLUMN_GAP as usize
+    - TRUNCATED_FILENAME_SUFFIX.len();
+const MAX_DISPLAY_NAME_CHARS: usize = MAX_FILENAME_CHARS + TRUNCATED_FILENAME_SUFFIX.len();
 const MAX_CHILDREN_PER_DIR: usize = 256;
 const MAX_VISIBLE_NODES: usize = 256;
 
@@ -359,7 +371,7 @@ impl GraphView {
             edge_cells: Vec::new(),
             camera_x: 0,
             camera_y: 0,
-            column_gap: 18,
+            column_gap: DEFAULT_COLUMN_GAP,
             layout_mode: LayoutMode::Tree,
             line_style: LineStyle::Default,
             suppressed_parent_edges: Vec::new(),
@@ -467,7 +479,7 @@ impl GraphView {
     ) -> io::Result<bool> {
         // depth_limit counts nested levels *after* the immediate children of
         // the mounted directory. Thus depth 0 still renders direct siblings,
-        // while depth 4 renders filesystem depths 1 through 5.
+        // while the default depth 3 renders filesystem depths 1 through 4.
         let max_visible_depth = self.depth_limit.saturating_add(1).min(HARD_MAX_DEPTH);
         if depth > max_visible_depth {
             return Ok(false);
@@ -620,7 +632,7 @@ impl GraphView {
                     3
                 } else {
                     // icon + one separating space + filename/folder name
-                    2 + node.name.chars().count()
+                    ICON_PREFIX_CHARS + display_name_chars(&node.name)
                 },
                 is_dir: node.is_dir,
             })
@@ -628,10 +640,13 @@ impl GraphView {
 
         self.positions = match self.layout_mode {
             LayoutMode::Tree => layout::tree_layout(&layout_nodes, self.column_gap),
+            LayoutMode::Balanced => layout::balanced_layout(&layout_nodes, self.column_gap),
             LayoutMode::Radial => layout::radial_layout(&layout_nodes, self.column_gap),
         };
         self.suppressed_parent_edges = match self.layout_mode {
-            LayoutMode::Tree => layout::tree_suppressed_parent_edges(&layout_nodes),
+            LayoutMode::Tree | LayoutMode::Balanced => {
+                layout::tree_suppressed_parent_edges(&layout_nodes)
+            }
             LayoutMode::Radial => vec![false; layout_nodes.len()],
         };
         self.rebuild_edge_cache();
@@ -655,7 +670,7 @@ impl GraphView {
             {
                 continue;
             }
-            if self.layout_mode == LayoutMode::Tree
+            if self.layout_mode != LayoutMode::Radial
                 && self
                     .suppressed_parent_edges
                     .get(node.id)
@@ -688,7 +703,7 @@ impl GraphView {
 
             match self.line_style {
                 LineStyle::Default => match self.layout_mode {
-                    LayoutMode::Tree => braille.draw_s_curve(a, b),
+                    LayoutMode::Tree | LayoutMode::Balanced => braille.draw_s_curve(a, b),
                     LayoutMode::Radial => braille.draw_radial_spline(a, b),
                 },
                 LineStyle::Straight => braille.draw_straight(a, b),
@@ -876,8 +891,8 @@ impl GraphView {
 
     pub fn cycle_spacing(&mut self) -> i32 {
         self.column_gap += 4;
-        if self.column_gap > 30 {
-            self.column_gap = 14;
+        if self.column_gap > 22 {
+            self.column_gap = 6;
         }
         self.rebuild_layout();
         self.column_gap
@@ -885,22 +900,23 @@ impl GraphView {
 
     pub fn spacing_level(&self) -> usize {
         match self.column_gap {
-            14 => 0,
-            18 => 1,
-            22 => 2,
-            26 => 3,
-            30 => 4,
-            value if value < 18 => 0,
-            value if value < 22 => 1,
-            value if value < 26 => 2,
-            value if value < 30 => 3,
+            6 => 0,
+            10 => 1,
+            14 => 2,
+            18 => 3,
+            22 => 4,
+            value if value < 10 => 0,
+            value if value < 14 => 1,
+            value if value < 18 => 2,
+            value if value < 22 => 3,
             _ => 4,
         }
     }
 
     pub fn toggle_layout_mode(&mut self) -> LayoutMode {
         let next = match self.layout_mode {
-            LayoutMode::Tree => LayoutMode::Radial,
+            LayoutMode::Tree => LayoutMode::Balanced,
+            LayoutMode::Balanced => LayoutMode::Radial,
             LayoutMode::Radial => LayoutMode::Tree,
         };
         self.set_layout_mode(next);
@@ -943,7 +959,7 @@ impl GraphView {
             if parent_id == 0 {
                 continue;
             }
-            if self.layout_mode == LayoutMode::Tree
+            if self.layout_mode != LayoutMode::Radial
                 && self
                     .suppressed_parent_edges
                     .get(node.id)
@@ -1386,7 +1402,7 @@ impl GraphView {
                         .and_then(|job| job.displayed_percent);
                     match progress {
                         Some(percent) => format!("{icon} {percent}%"),
-                        None => format!("{icon} {}", n.name),
+                        None => format!("{icon} {}", display_name(&n.name)),
                     }
                 }
             })
@@ -2198,7 +2214,7 @@ impl GraphView {
                 viewport.x as i32 + 2,
                 viewport.y as i32 + (viewport.height as i32 / 2),
             ),
-            LayoutMode::Radial => (
+            LayoutMode::Balanced | LayoutMode::Radial => (
                 viewport.x as i32 + (viewport.width as i32 / 2),
                 viewport.y as i32 + (viewport.height as i32 / 2),
             ),
@@ -2217,7 +2233,7 @@ impl GraphView {
                 } else if node.is_placeholder {
                     3
                 } else {
-                    2 + node.name.chars().count()
+                    ICON_PREFIX_CHARS + display_name_chars(&node.name)
                 }
             })
             .unwrap_or(1)
@@ -2252,6 +2268,25 @@ impl GraphView {
                 break;
             }
         }
+    }
+}
+
+fn display_name(name: &str) -> String {
+    if name.chars().count() > MAX_FILENAME_CHARS {
+        let mut truncated: String = name.chars().take(MAX_FILENAME_CHARS).collect();
+        truncated.push_str(TRUNCATED_FILENAME_SUFFIX);
+        truncated
+    } else {
+        name.to_owned()
+    }
+}
+
+fn display_name_chars(name: &str) -> usize {
+    let count = name.chars().count();
+    if count > MAX_FILENAME_CHARS {
+        MAX_DISPLAY_NAME_CHARS
+    } else {
+        count
     }
 }
 
@@ -2589,6 +2624,90 @@ mod tests {
     use super::sha256_hex;
 
     #[test]
+    fn display_names_cap_at_column_aligned_length() {
+        use super::{
+            display_name, display_name_chars, ICON_PREFIX_CHARS, MAX_DISPLAY_NAME_CHARS,
+            MAX_FILENAME_CHARS,
+        };
+
+        assert_eq!(MAX_FILENAME_CHARS, 101);
+        assert_eq!(MAX_DISPLAY_NAME_CHARS, 104);
+        assert_eq!(ICON_PREFIX_CHARS + MAX_DISPLAY_NAME_CHARS, 106);
+
+        let exact = "a".repeat(MAX_FILENAME_CHARS);
+        assert_eq!(display_name(&exact), exact);
+        assert_eq!(display_name_chars(&exact), MAX_FILENAME_CHARS);
+
+        let long = "b".repeat(150);
+        let truncated = display_name(&long);
+        assert_eq!(truncated.chars().count(), MAX_DISPLAY_NAME_CHARS);
+        assert!(truncated.ends_with("..."));
+        assert!(truncated.starts_with(&"b".repeat(MAX_FILENAME_CHARS)));
+        assert_eq!(display_name_chars(&long), MAX_DISPLAY_NAME_CHARS);
+
+        let unicode = "界".repeat(120);
+        assert_eq!(display_name(&unicode).chars().count(), MAX_DISPLAY_NAME_CHARS);
+        assert_eq!(display_name_chars(&unicode), MAX_DISPLAY_NAME_CHARS);
+    }
+
+    #[test]
+    fn default_depth_spacing_and_layout_cycle_match_view_settings() {
+        use super::*;
+
+        let mut graph = GraphView::new(Path::new("/tmp"), false);
+        assert_eq!(graph.depth_limit(), DEFAULT_DEPTH_LIMIT);
+        assert_eq!(graph.depth_limit(), 3);
+        assert_eq!(graph.spacing_level(), 2);
+        assert_eq!(graph.column_gap, 14);
+
+        let mut levels = Vec::new();
+        for _ in 0..5 {
+            graph.cycle_spacing();
+            levels.push((graph.column_gap, graph.spacing_level()));
+        }
+        assert_eq!(
+            levels,
+            vec![(18, 3), (22, 4), (6, 0), (10, 1), (14, 2)]
+        );
+        let capped_visual_width = ICON_PREFIX_CHARS + MAX_DISPLAY_NAME_CHARS;
+        assert_eq!(capped_visual_width + DEFAULT_COLUMN_GAP as usize, 120);
+        for gap in [6, 10, 14, 18, 22] {
+            assert_eq!((capped_visual_width + gap) % 4, 0);
+        }
+
+        assert_eq!(graph.layout_mode(), LayoutMode::Tree);
+        assert_eq!(graph.toggle_layout_mode(), LayoutMode::Balanced);
+        assert_eq!(graph.toggle_layout_mode(), LayoutMode::Radial);
+        assert_eq!(graph.toggle_layout_mode(), LayoutMode::Tree);
+    }
+
+    #[test]
+    fn visual_labels_and_node_widths_share_the_filename_cap() {
+        use super::*;
+
+        let mut graph = GraphView::new(Path::new("/tmp"), false);
+        graph.nodes.clear();
+        graph.nodes.push(FsNode {
+            id: 0,
+            parent: None,
+            path: PathBuf::new(),
+            name: "x".repeat(150),
+            is_dir: false,
+            content_type: trueos::content_identity::ContentTypeId::NONE,
+            is_placeholder: false,
+            is_removed: false,
+            is_moved: false,
+            hidden: false,
+            depth: 1,
+        });
+        let label = graph.visual_label(0);
+        let expected_width = ICON_PREFIX_CHARS + MAX_DISPLAY_NAME_CHARS;
+        assert_eq!(label.chars().count(), expected_width);
+        assert!(label.ends_with("..."));
+        assert_eq!(graph.node_width(0), expected_width);
+    }
+
+    #[test]
     fn archive_suffix_preserves_the_entire_archive_stem() {
         for (name, expected) in [
             ("assets.tar.mz4", "assets"),
@@ -2615,7 +2734,7 @@ mod tests {
             edge_cells: Vec::new(),
             camera_x: 0,
             camera_y: 0,
-            column_gap: 18,
+            column_gap: DEFAULT_COLUMN_GAP,
             layout_mode: LayoutMode::Tree,
             line_style: LineStyle::Default,
             suppressed_parent_edges: Vec::new(),
@@ -2764,7 +2883,7 @@ mod tests {
             edge_cells: Vec::new(),
             camera_x: 0,
             camera_y: 0,
-            column_gap: 18,
+            column_gap: DEFAULT_COLUMN_GAP,
             layout_mode: LayoutMode::Tree,
             line_style: LineStyle::Default,
             suppressed_parent_edges: Vec::new(),

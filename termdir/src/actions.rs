@@ -919,6 +919,7 @@ pub fn dispatch_menu_selected(
             let mode = graph.toggle_layout_mode();
             let label = match mode {
                 LayoutMode::Tree => "tree",
+                LayoutMode::Balanced => "balanced",
                 LayoutMode::Radial => "radial",
             };
             Ok(Dispatch::Status(format!("VIEW · {label} layout")))

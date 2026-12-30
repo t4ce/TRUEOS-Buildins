@@ -95,12 +95,12 @@ pub fn draw_menu(
             MenuCommand::ToggleLayout,
             "layout",
             Some(toggle_glyph(
-                if layout_mode == LayoutMode::Tree {
-                    0
-                } else {
-                    1
+                match layout_mode {
+                    LayoutMode::Tree => 0,
+                    LayoutMode::Balanced => 1,
+                    LayoutMode::Radial => 2,
                 },
-                2,
+                3,
             )),
             Some(('╰', '╯')),
         ),

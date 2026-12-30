@@ -20,7 +20,7 @@ impl Write for Output {
 }
 
 #[test]
-fn tree_and_radial_frames_preserve_original_bytes_and_batching() {
+fn layout_modes_preserve_original_bytes_and_batching() {
     let mut graph = GraphView::empty(Path::new("trueosfs:disc7/My directory"));
     for directory in 0..8 {
         let parent = graph.nodes.len();
@@ -61,7 +61,7 @@ fn tree_and_radial_frames_preserve_original_bytes_and_batching() {
     }
     let mut renderer = Renderer::default();
     let mut out = crate::BufWriter::with_capacity(64 * 1024, Output::default());
-    for mode in [LayoutMode::Tree, LayoutMode::Radial] {
+    for mode in [LayoutMode::Tree, LayoutMode::Balanced, LayoutMode::Radial] {
         graph.layout_mode = mode;
         for line_style in [
             LineStyle::Default,
@@ -98,7 +98,7 @@ fn tree_and_radial_frames_preserve_original_bytes_and_batching() {
         }
     }
     let output = out.into_inner().unwrap();
-    assert_eq!(output.writes, 96, "one native write per frame");
+    assert_eq!(output.writes, 144, "one native write per frame");
     let digest = sha256_hex(&output.bytes);
     std::println!(
         "render trace: {} bytes, {} writes, sha256 {}",
@@ -106,9 +106,9 @@ fn tree_and_radial_frames_preserve_original_bytes_and_batching() {
         output.writes,
         digest
     );
-    // Recorded from the original production renderer before the no_std port.
+    // Deterministic frame trace covering Tree, Balanced, and Radial layouts.
     assert_eq!(
         digest,
-        "bb863efd38d22b7d372a26ea02a2c2dde20f820a0807d2dfacabb6696ef994db"
+        "22a414350e1d4c99b2185382868546808b236347fcb353e972d781812ef552f7"
     );
 }
