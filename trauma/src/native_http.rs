@@ -35,6 +35,16 @@ impl Client {
         url: Url,
         extra: HeaderMap,
     ) -> Result<Response, String> {
+        self.send_with_body(method, url, extra, None).await
+    }
+
+    pub async fn send_with_body(
+        &self,
+        method: Method,
+        url: Url,
+        extra: HeaderMap,
+        body: Option<Vec<u8>>,
+    ) -> Result<Response, String> {
         let mut headers = self.headers.clone();
         for name in extra.keys() {
             headers.remove(name);
@@ -44,12 +54,22 @@ impl Client {
         }
         let mut attempt = 0;
         loop {
-            let result = exchange(method.clone(), url.clone(), headers.clone()).await;
+            let result = exchange(
+                method.clone(),
+                url.clone(),
+                headers.clone(),
+                body.clone(),
+            )
+            .await;
             let retry = match &result {
                 Ok(response) => {
-                    matches!(response.status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504)
+                    method != Method::POST
+                        && matches!(
+                            response.status.as_u16(),
+                            408 | 429 | 500 | 502 | 503 | 504
+                        )
                 }
-                Err(error) => error.retryable,
+                Err(error) => method != Method::POST && error.retryable,
             };
             if !retry || attempt >= self.retries {
                 return result.map_err(|error| error.message);
@@ -131,24 +151,27 @@ impl From<&str> for Failure {
 }
 
 async fn exchange(
-    method: Method,
+    mut method: Method,
     mut url: Url,
     mut headers: HeaderMap,
+    mut body: Option<Vec<u8>>,
 ) -> Result<Response, Failure> {
     let is_head = method == Method::HEAD;
-    let method = if is_head {
-        native::Method::Head
-    } else {
-        native::Method::Get
-    };
     for hop in 0..=REDIRECT_LIMIT {
         if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
             return Err("redirect is not an HTTP(S) URL".into());
         }
         apply_userinfo(&mut url, &mut headers)?;
         url.set_fragment(None);
+        let native_method = if method == Method::HEAD {
+            native::Method::Head
+        } else if method == Method::POST {
+            native::Method::Post
+        } else {
+            native::Method::Get
+        };
         let spec = native::RequestOwned {
-            method,
+            method: native_method,
             url: url.as_str().into(),
             headers: headers
                 .iter()
@@ -157,6 +180,7 @@ async fn exchange(
                     value: value.as_bytes().into(),
                 })
                 .collect(),
+            body_len: body.as_ref().map_or(0, |bytes| bytes.len() as u32),
             timeouts: native::Timeouts {
                 connect_ms: 0,
                 tls_ms: 0,
@@ -173,6 +197,11 @@ async fn exchange(
                 Err(code) => return Err(Failure::native("HTTP start", code)),
             }
         };
+        if let Some(bytes) = body.as_deref() {
+            request
+                .write_body(bytes)
+                .map_err(|code| Failure::native("HTTP body upload", code))?;
+        }
         let head = loop {
             match request
                 .try_head()
@@ -216,6 +245,14 @@ async fn exchange(
                     headers.remove(header::REFERER);
                 } else if let Ok(referer) = HeaderValue::from_str(url.as_str()) {
                     headers.insert(header::REFERER, referer);
+                }
+                if (status.as_u16() == 303 && method != Method::HEAD)
+                    || (matches!(status.as_u16(), 301 | 302) && method == Method::POST)
+                {
+                    method = Method::Get;
+                    body = None;
+                    headers.remove(header::CONTENT_TYPE);
+                    headers.remove(header::CONTENT_LENGTH);
                 }
                 drop(request);
                 url = next;

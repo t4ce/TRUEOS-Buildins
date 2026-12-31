@@ -16,7 +16,7 @@ use crate::execution::{Duration, Instant};
 use lightningcss::rules::CssRule;
 use lightningcss::stylesheet::{ParserOptions, StyleAttribute, StyleSheet};
 use static_self::IntoOwned;
-use trueos::{logl, netfs};
+use trueos::logl;
 use url::Url;
 #[path = "style_index.rs"]
 mod style_index;
@@ -29,6 +29,7 @@ pub(super) struct Css {
     pub inline_by_node: HashMap<rp5::NodeId, usize>,
     pub attributes: Vec<(rp5::NodeId, StyleAttribute<'static>)>,
     downloads: HashMap<u32, Url>,
+    fetch: crate::fetch::Client,
     requested: HashSet<String>,
     pub sources: Vec<CssSource>,
     pub roots: Vec<RootStylesheet>,
@@ -420,7 +421,7 @@ impl Css {
             return None;
         }
         self.requested.insert(url.to_string());
-        match netfs::fetch_bytes(url.as_str().as_bytes()) {
+        match self.fetch.get(url.as_str()) {
             Ok(operation) => {
                 self.downloads.insert(operation, url.clone());
             }
@@ -441,17 +442,18 @@ impl Css {
             .downloads
             .keys()
             .copied()
-            .filter(|&operation| !matches!(netfs::fetch_bytes_result_len(operation), Err(-8)))
+            .filter(|&operation| !matches!(self.fetch.result_len(operation), Err(-8)))
             .take(4)
             .collect();
         for operation in completed {
             let source = self.downloads.remove(&operation).unwrap();
-            let result = match netfs::fetch_bytes_result_len(operation) {
-                Ok(len) if self.admit_source(len) => netfs::fetch_bytes_read(operation),
+            let result = match self.fetch.result_len(operation) {
+                Ok(_) if !matches!(self.fetch.status(operation), Ok(200..=299)) => Err(-12),
+                Ok(len) if self.admit_source(len) => self.fetch.read(operation),
                 Ok(_) => Err(-4),
                 Err(code) => Err(code),
             };
-            let _ = netfs::fetch_bytes_discard(operation);
+            let _ = self.fetch.discard(operation);
             match result {
                 Ok(bytes) => {
                     let code = String::from_utf8_lossy(&bytes).into_owned();
@@ -592,7 +594,7 @@ impl Css {
             ));
         }
         for (operation, _) in self.downloads.drain() {
-            let _ = netfs::fetch_bytes_discard(operation);
+            let _ = self.fetch.discard(operation);
         }
         self.frozen = true;
     }
@@ -613,7 +615,7 @@ impl Css {
 impl Drop for Css {
     fn drop(&mut self) {
         for &operation in self.downloads.keys() {
-            let _ = netfs::fetch_bytes_discard(operation);
+            let _ = self.fetch.discard(operation);
         }
     }
 }

@@ -2,6 +2,8 @@
 extern crate alloc;
 #[path = "../../../src/execution.rs"]
 mod execution;
+#[path = "../../../src/fetch.rs"]
+mod fetch;
 extern crate self as trueos;
 pub mod logl {
     use std::cell::RefCell;
@@ -39,6 +41,12 @@ pub mod netfs {
                 .push((id, String::from_utf8(url.to_vec()).unwrap(), None));
             Ok(id)
         })
+    }
+    pub fn fetch_bytes_happy_eyeballs(url: &[u8]) -> Result<u32, i32> {
+        fetch_bytes(url)
+    }
+    pub fn fetch_bytes_with_referrer(url: &[u8], _referrer: &[u8]) -> Result<u32, i32> {
+        fetch_bytes(url)
     }
     pub fn fetch_post_json_bytes(url: &[u8], _body: &[u8], _bearer: Option<&[u8]>) -> Result<u32, i32> {
         fetch_bytes(url)

@@ -5,7 +5,6 @@ use alloc::{collections::VecDeque, rc::Rc, sync::Arc};
 use core::cell::RefCell;
 use hashbrown::{HashMap, HashSet};
 use crate::execution::{Duration, Instant};
-use trueos::netfs;
 use url::Url;
 
 pub(crate) const PRIMARY: &str = "https://esm.sh/";
@@ -267,6 +266,7 @@ pub(crate) struct Loader {
     wait_start: Option<Instant>,
     waited: Duration,
     closed: bool,
+    fetch: crate::fetch::Client,
 }
 impl Loader {
     pub(crate) fn new(
@@ -299,6 +299,7 @@ impl Loader {
             wait_start: None,
             waited: Duration::ZERO,
             closed: false,
+            fetch: crate::fetch::Client::default(),
         })
     }
     pub(crate) fn waited(&self) -> Duration {
@@ -362,7 +363,7 @@ impl Loader {
             let result = if start.elapsed() >= FETCH_WAIT {
                 Err("Resource download timed out".into())
             } else {
-                match netfs::fetch_bytes_result_len(id) {
+                match self.fetch.result_len(id) {
                     Err(-8) => continue,
                     Err(code) => Err(format!("Resource download failed: {code}")),
                     Ok(length)
@@ -374,19 +375,22 @@ impl Loader {
                         // Reading the body consumes the ticket. Read document
                         // metadata first so relative URLs use the final origin.
                         let response_url = self.referrers.contains_key(&url).then(|| {
-                            netfs::fetch_bytes_final_url(id)
+                            self.fetch.final_url(id)
                                 .and_then(|url| crate::resource_url::document_response_url(&url))
                                 .map_err(|code| format!("Document response URL unavailable: {code}"))
                         });
                         response_url.transpose().and_then(|response_url| {
-                            netfs::fetch_bytes_read(id)
+                            if !matches!(self.fetch.status(id), Ok(200..=299)) {
+                                return Err("Resource download failed: non-success HTTP status".into());
+                            }
+                            self.fetch.read(id)
                                 .map(|bytes| (bytes, response_url))
                                 .map_err(|code| format!("Resource read failed: {code}"))
                         })
                     }
                 }
             };
-            let _ = netfs::fetch_bytes_discard(id);
+            let _ = self.fetch.discard(id);
             match result {
                 Ok((bytes, response_url)) => {
                     if bytes.len() > MAX_FILE || self.bytes.saturating_add(bytes.len()) > MAX_TOTAL
@@ -428,8 +432,8 @@ impl Loader {
         }
         for url in queued {
             let request = match self.referrers.get(&url) {
-                Some(referrer) => netfs::fetch_bytes_with_referrer(url.as_bytes(), referrer.as_bytes()),
-                None => netfs::fetch_bytes_happy_eyeballs(url.as_bytes()),
+                Some(referrer) => self.fetch.get_with_referrer(&url, referrer),
+                None => self.fetch.get(&url),
             };
             match request {
                 Ok(id) => {
@@ -722,7 +726,7 @@ impl Loader {
             .collect::<Vec<_>>();
         for (url, id) in unfinished {
             if let Some(id) = id {
-                let _ = netfs::fetch_bytes_discard(id);
+                let _ = self.fetch.discard(id);
             }
             self.fail(url, "Resource wait budget exhausted".into());
         }

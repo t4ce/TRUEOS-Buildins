@@ -54,6 +54,8 @@ pub mod ui4_winit {
 mod resource_url;
 #[path = "../../../src/css.rs"]
 mod css;
+#[path = "../../../src/fetch.rs"]
+mod fetch;
 #[path = "../../../src/javascript.rs"]
 mod javascript;
 #[path = "../../../src/javascript_dom.rs"]

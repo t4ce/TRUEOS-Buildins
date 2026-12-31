@@ -31,6 +31,8 @@ pub use tokio;
 extern crate alloc;
 #[path = "../../../src/execution.rs"]
 mod execution;
+#[path = "../../../src/fetch.rs"]
+mod fetch;
 #[allow(unexpected_cfgs)]
 #[path = "../../../../../TRUEOS-Blueprints/api/src/worker.rs"]
 pub mod native_worker;

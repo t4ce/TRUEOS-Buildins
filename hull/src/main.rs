@@ -12,7 +12,7 @@ use alloc::collections::VecDeque;
 use hashbrown::HashMap;
 use trueos::ui4_scene::output_dimensions;
 use trueos::ui4_winit::{Damage, Error, MenuEntry, SceneTarget};
-use trueos::{logl, netfs, vshell};
+use trueos::{logl, vshell};
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::event::{ButtonSource, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -22,6 +22,7 @@ use winit::platform::trueos::{ActiveEventLoopExtTrueOS, WindowExtTrueOS};
 use winit::window::{Window, WindowAttributes, WindowId};
 
 mod execution;
+mod fetch;
 mod browser_mcp;
 mod chrome;
 mod console;
@@ -82,6 +83,7 @@ struct Hull {
     viewport: viewport::Viewport,
     shift_scroll: bool,
     download: Option<u32>,
+    fetch: fetch::Client,
     ide_preview: Option<ide_preview::Watch>,
     html: Option<Vec<u8>>,
     document: Option<rp5::Document>,
@@ -247,6 +249,34 @@ impl Hull {
 
     fn close_select(&mut self) {
         self.select_menu = None;
+    }
+
+    fn refresh_select_from_layout(&mut self, layout: &layout::Export) {
+        let Some(menu) = self.select_menu.take() else {
+            return;
+        };
+        let Some(select) = layout
+            .select_boxes
+            .iter()
+            .find(|select| select.node == menu.select.node)
+            .cloned()
+        else {
+            return;
+        };
+        let row_height = (select.font_size * 1.6).max(30.0);
+        let Some((panel, open_below)) = self.select_panel_rect_for(&select, row_height) else {
+            return;
+        };
+        let hovered = menu.hovered.filter(|&row| row < select.labels.len());
+        self.select_menu = Some(SelectMenu {
+            select,
+            open: menu.open,
+            opened_at: menu.opened_at,
+            panel: Some(panel),
+            row_height,
+            open_below,
+            hovered,
+        });
     }
 
     fn select_animating(&self) -> bool {
@@ -752,8 +782,8 @@ impl Hull {
 
     fn start_page(&mut self, url: String) {
         self.ide_preview = None;
-        if let Some(operation) = self.download.take() { let _ = netfs::fetch_bytes_discard(operation); }
-        let download = netfs::fetch_bytes_happy_eyeballs(url.as_bytes());
+        if let Some(operation) = self.download.take() { let _ = self.fetch.discard(operation); }
+        let download = self.fetch.get(&url);
         match download {
             Ok(operation) => {
                 if let Some(window) = &self.window {
@@ -942,7 +972,7 @@ impl Hull {
         let Some(operation) = self.download else {
             return;
         };
-        match netfs::fetch_bytes_result_len(operation) {
+        match self.fetch.result_len(operation) {
             Err(-8) => return, // Kernel operation is still pending.
             Err(code) => crate::logging::log(
                 logl::level::ERROR,
@@ -953,15 +983,36 @@ impl Hull {
                 format_args!("hull: HTML exceeds 4 MiB page budget"),
             ),
             Ok(_) => {
+                match self.fetch.status(operation) {
+                    Ok(status) if (200..300).contains(&status) => {}
+                    Ok(status) => {
+                        crate::logging::log(
+                            logl::level::ERROR,
+                            format_args!("hull: download failed: HTTP status {status}"),
+                        );
+                        let _ = self.fetch.discard(operation);
+                        self.download = None;
+                        return;
+                    }
+                    Err(code) => {
+                        crate::logging::log(
+                            logl::level::ERROR,
+                            format_args!("hull: download status failed: {code}"),
+                        );
+                        let _ = self.fetch.discard(operation);
+                        self.download = None;
+                        return;
+                    }
+                }
                 // Metadata must precede the final body read, which consumes
                 // the operation. All document resources inherit this base.
-                let response_url = netfs::fetch_bytes_final_url(operation)
+                let response_url = self.fetch.final_url(operation)
                     .and_then(|url| resource_url::document_response_url(&url));
                 let response_url = match response_url {
                     Ok(url) => url,
                     Err(code) => {
                         crate::logging::log(logl::level::ERROR, format_args!("hull: response URL unavailable: {code}"));
-                        let _ = netfs::fetch_bytes_discard(operation);
+                        let _ = self.fetch.discard(operation);
                         self.download = None;
                         return;
                     }
@@ -970,7 +1021,7 @@ impl Hull {
                     self.page_url = response_url;
                     self.images.start_favicon(&self.page_url);
                 }
-                match netfs::fetch_bytes_read(operation) {
+                match self.fetch.read(operation) {
                 Ok(bytes) => {
                     crate::logging::log(
                         logl::level::INFO,
@@ -979,7 +1030,7 @@ impl Hull {
                     if links::binary_download(&bytes) {
                         // Undeclared binary responses are handed off with their received bytes.
                         // Never feed executable/archive payloads to the HTML parser.
-                        let _ = netfs::fetch_bytes_discard(operation);
+                        let _ = self.fetch.discard(operation);
                         self.download = None;
                         self.submit_received(self.page_url.clone(), None, Some(bytes));
                         return;
@@ -1015,7 +1066,7 @@ impl Hull {
                 }
             }
         }
-        let _ = netfs::fetch_bytes_discard(operation);
+        let _ = self.fetch.discard(operation);
         self.download = None;
     }
 }
@@ -1023,7 +1074,7 @@ impl Hull {
 impl Drop for Hull {
     fn drop(&mut self) {
         if let Some(operation) = self.download.take() {
-            let _ = netfs::fetch_bytes_discard(operation);
+            let _ = self.fetch.discard(operation);
         }
     }
 }
@@ -1339,7 +1390,7 @@ impl ApplicationHandler for Hull {
                         ),
                     }
                 }
-                self.close_select();
+                self.refresh_select_from_layout(&layout);
                 self.static_scene = {
                     let dropdown = self.dropdown_overlay();
                     render::static_scene(

@@ -36,3 +36,24 @@ pub async fn send(
         client.request(method, url).headers(headers).send().await
     }
 }
+
+pub async fn send_with_body(
+    client: &Client,
+    method: Method,
+    url: Url,
+    headers: HeaderMap,
+    body: Option<Vec<u8>>,
+) -> Result<Response, SendError> {
+    #[cfg(target_os = "trueos")]
+    {
+        client.send_with_body(method, url, headers, body).await
+    }
+    #[cfg(not(target_os = "trueos"))]
+    {
+        let mut request = client.request(method, url).headers(headers);
+        if let Some(body) = body {
+            request = request.body(body);
+        }
+        request.send().await
+    }
+}

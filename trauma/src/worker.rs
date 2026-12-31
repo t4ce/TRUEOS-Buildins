@@ -45,6 +45,7 @@ mod executor {
     use crate::{
         checkpoint::fingerprint,
         download::{Download, Status},
+        transport,
     };
     use alloc::{
         collections::{BTreeSet, VecDeque},
@@ -62,10 +63,17 @@ mod executor {
     const CAPACITY: usize = 32;
     const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum JobKind {
+        Download,
+        Received,
+        Fetch,
+    }
+
     struct Job {
         id: u64,
         payload: Vec<u8>,
-        received: bool,
+        kind: JobKind,
     }
     enum Message {
         Drained,
@@ -76,7 +84,7 @@ mod executor {
         match bytes.as_slice() {
             b"D" => Ok(Message::Drained),
             b"W" => Ok(Message::Wait),
-            [kind @ (b'J' | b'P'), rest @ ..] if rest.len() >= 8 => {
+            [kind @ (b'J' | b'P' | b'F'), rest @ ..] if rest.len() >= 8 => {
                 let id = u64::from_le_bytes(rest[..8].try_into().expect("job id length"));
                 if id == 0 {
                     return Err("invalid broker job id".to_string());
@@ -84,7 +92,12 @@ mod executor {
                 Ok(Message::Job(Job {
                     id,
                     payload: rest[8..].to_vec(),
-                    received: *kind == b'P',
+                    kind: match kind {
+                        b'J' => JobKind::Download,
+                        b'P' => JobKind::Received,
+                        b'F' => JobKind::Fetch,
+                        _ => unreachable!(),
+                    },
                 }))
             }
             _ => Err("invalid download broker response".to_string()),
@@ -92,13 +105,16 @@ mod executor {
     }
 
     fn planned(job: Job) -> Result<Planned, String> {
+        if job.kind == JobKind::Fetch {
+            return Err("fetch job is not a file download".to_string());
+        }
         let separator = job
             .payload
             .iter()
             .position(|byte| *byte == 0)
             .ok_or_else(|| "missing filename separator".to_string())?;
         let (url, mut hint) = (&job.payload[..separator], &job.payload[separator + 1..]);
-        let received = if job.received {
+        let received = if job.kind == JobKind::Received {
             let split = hint
                 .iter()
                 .position(|byte| *byte == 0)
@@ -142,6 +158,184 @@ mod executor {
         })
     }
 
+    struct FetchRequest {
+        method: transport::Method,
+        url: transport::Url,
+        referrer: Option<String>,
+        body: Option<Vec<u8>>,
+    }
+
+    fn fetch_request(job: Job) -> Result<FetchRequest, String> {
+        if job.kind != JobKind::Fetch || job.payload.len() < 17 {
+            return Err("invalid fetch job".to_string());
+        }
+        let method = match job.payload[8] {
+            1 => transport::Method::GET,
+            2 => transport::Method::POST,
+            _ => return Err("invalid fetch method".to_string()),
+        };
+        let url_len = usize::from(u16::from_le_bytes(
+            job.payload[9..11].try_into().expect("fetch URL length"),
+        ));
+        let referrer_len = usize::from(u16::from_le_bytes(
+            job.payload[11..13]
+                .try_into()
+                .expect("fetch referrer length"),
+        ));
+        let body_len = u32::from_le_bytes(
+            job.payload[13..17]
+                .try_into()
+                .expect("fetch body length"),
+        ) as usize;
+        let expected = 17usize
+            .checked_add(url_len)
+            .and_then(|len| len.checked_add(referrer_len))
+            .and_then(|len| len.checked_add(body_len))
+            .ok_or_else(|| "fetch lengths overflow".to_string())?;
+        if expected != job.payload.len()
+            || url_len == 0
+            || referrer_len > 4096
+            || body_len > 1024 * 1024
+            || (method == transport::Method::GET && body_len != 0)
+            || (method == transport::Method::POST && body_len == 0)
+        {
+            return Err("invalid fetch frame lengths".to_string());
+        }
+        let url = core::str::from_utf8(&job.payload[17..17 + url_len])
+            .map_err(|_| "fetch URL is not UTF-8".to_string())?;
+        let url = transport::Url::parse(url).map_err(|_| "invalid fetch URL".to_string())?;
+        if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+            return Err("worker only accepts HTTP(S) fetch URLs".to_string());
+        }
+        let referrer = if referrer_len == 0 {
+            None
+        } else {
+            Some(
+                core::str::from_utf8(
+                    &job.payload[17 + url_len..17 + url_len + referrer_len],
+                )
+                .map_err(|_| "fetch referrer is not UTF-8".to_string())?
+                .to_string(),
+            )
+        };
+        let body = (body_len != 0).then(|| job.payload[17 + url_len + referrer_len..].to_vec());
+        Ok(FetchRequest {
+            method,
+            url,
+            referrer,
+            body,
+        })
+    }
+
+    const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+    const FETCH_BODY_LIMIT: usize = 4 * 1024 * 1024;
+
+    fn reply_failure(code: i32) -> Vec<u8> {
+        let mut reply = Vec::with_capacity(18);
+        reply.extend_from_slice(b"HFR1");
+        reply.push(0);
+        reply.push(0);
+        reply.extend_from_slice(&0u16.to_le_bytes());
+        reply.extend_from_slice(&0u16.to_le_bytes());
+        reply.extend_from_slice(&0u32.to_le_bytes());
+        reply.extend_from_slice(&code.to_le_bytes());
+        reply
+    }
+
+    fn reply_response(status: u16, url: &str, content_type: &str, body: &[u8]) -> Vec<u8> {
+        let mut reply = Vec::with_capacity(18 + url.len() + content_type.len() + body.len());
+        reply.extend_from_slice(b"HFR1");
+        reply.push(1);
+        reply.push(0);
+        reply.extend_from_slice(&(url.len() as u16).to_le_bytes());
+        reply.extend_from_slice(&(content_type.len() as u16).to_le_bytes());
+        reply.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        reply.extend_from_slice(&i32::from(status).to_le_bytes());
+        reply.extend_from_slice(url.as_bytes());
+        reply.extend_from_slice(content_type.as_bytes());
+        reply.extend_from_slice(body);
+        reply
+    }
+
+    async fn fetch_in_memory(request: FetchRequest) -> Vec<u8> {
+        let mut headers = transport::HeaderMap::new();
+        headers.insert(
+            transport::header::ACCEPT,
+            transport::header::HeaderValue::from_static(
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            ),
+        );
+        headers.insert(
+            transport::header::USER_AGENT,
+            transport::header::HeaderValue::from_static("TRUEOS Hull fetch/1"),
+        );
+        headers.insert(
+            transport::header::ACCEPT_ENCODING,
+            transport::header::HeaderValue::from_static("identity"),
+        );
+        if let Some(referrer) = request.referrer.as_deref() {
+            let Ok(value) = transport::header::HeaderValue::from_str(referrer) else {
+                return reply_failure(-4);
+            };
+            headers.insert(transport::header::REFERER, value);
+        }
+        if request.method == transport::Method::POST {
+            headers.insert(
+                transport::header::CONTENT_TYPE,
+                transport::header::HeaderValue::from_static("application/json"),
+            );
+        }
+        #[cfg(target_os = "trueos")]
+        let client = transport::Client::new(headers.clone(), if request.method == transport::Method::GET { 1 } else { 0 });
+        #[cfg(not(target_os = "trueos"))]
+        let client = reqwest_middleware::ClientBuilder::new(reqwest::Client::new()).build();
+        let exchange = async {
+            let response = transport::send_with_body(
+                &client,
+                request.method,
+                request.url,
+                headers,
+                request.body,
+            )
+            .await
+            .map_err(|_| -12)?;
+            let status = response.status().as_u16();
+            let url = response.url().as_str().to_string();
+            if url.len() > 65_535 {
+                return Err(-7);
+            }
+            let content_type = response
+                .headers()
+                .get(transport::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            if content_type.len() > 1024 {
+                return Err(-7);
+            }
+            let mut body = Vec::new();
+            let mut stream = response.bytes_stream();
+            while let Some(chunk) = stream.next().await {
+                let chunk = chunk.map_err(|_| -12)?;
+                if chunk.len() > FETCH_BODY_LIMIT.saturating_sub(body.len()) {
+                    return Err(-7);
+                }
+                if body.try_reserve(chunk.len()).is_err() {
+                    return Err(-3);
+                }
+                body.extend_from_slice(&chunk);
+            }
+            Ok((status, url, content_type, body))
+        };
+        match tokio::time::timeout(FETCH_TIMEOUT, exchange).await {
+            Err(_) => reply_failure(-14),
+            Ok(Err(code)) => reply_failure(code),
+            Ok(Ok((status, url, content_type, body))) => {
+                reply_response(status, &url, &content_type, &body)
+            }
+        }
+    }
+
     fn safe_name(hint: &str, url: &crate::transport::Url) -> String {
         // Treat either platform's separators as untrusted input. The restricted
         // ASCII alphabet excludes drive prefixes, control characters and devices.
@@ -182,11 +376,37 @@ mod executor {
     struct Completion {
         id: u64,
         name: Option<String>,
-        outcome: Status,
+        outcome: Outcome,
+    }
+    enum Outcome {
+        Download(Status),
+        Fetch(Vec<u8>),
     }
     trait Broker {
         async fn next(&mut self) -> Result<Vec<u8>, String>;
+        async fn reply(&mut self, id: u64, bytes: &[u8]) -> Result<(), String>;
         async fn done(&mut self, id: u64) -> Result<(), String>;
+    }
+
+    enum Running<D, F> {
+        Download(core::pin::Pin<alloc::boxed::Box<D>>),
+        Fetch(core::pin::Pin<alloc::boxed::Box<F>>),
+    }
+    impl<D, F> Future for Running<D, F>
+    where
+        D: Future<Output = Completion>,
+        F: Future<Output = Completion>,
+    {
+        type Output = Completion;
+        fn poll(
+            self: core::pin::Pin<&mut Self>,
+            cx: &mut core::task::Context<'_>,
+        ) -> core::task::Poll<Self::Output> {
+            match self.get_mut() {
+                Self::Download(future) => future.as_mut().poll(cx),
+                Self::Fetch(future) => future.as_mut().poll(cx),
+            }
+        }
     }
 
     // Drive active transfers while broker I/O is pending. A queue read may have
@@ -218,11 +438,17 @@ mod executor {
         }
     }
 
-    async fn execute<B, A, F>(broker: &mut B, mut action: A) -> Result<(), String>
+    async fn execute<B, A, DF, G, FF>(
+        broker: &mut B,
+        mut action: A,
+        mut fetch_action: G,
+    ) -> Result<(), String>
     where
         B: Broker,
-        A: FnMut(Download, Option<Vec<u8>>) -> F,
-        F: Future<Output = Status>,
+        A: FnMut(Download, Option<Vec<u8>>) -> DF,
+        DF: Future<Output = Status>,
+        G: FnMut(FetchRequest) -> FF,
+        FF: Future<Output = Vec<u8>>,
     {
         let mut running = FuturesUnordered::new();
         let mut pending: VecDeque<Planned> = VecDeque::new();
@@ -233,36 +459,50 @@ mod executor {
             // Acknowledgments are terminal for successful and failed transfers.
             // Retry after a crashed worker is the kernel observer's responsibility.
             while let Some(job) = completed.pop_front() {
-                let (result, more) = alongside(broker.done(job.id), &mut running).await;
+                let (result, mut more) = match &job.outcome {
+                    Outcome::Fetch(bytes) => {
+                        let (result, more) = alongside(broker.reply(job.id, bytes), &mut running).await;
+                        (result, more)
+                    }
+                    Outcome::Download(_) => (Ok(()), Vec::new()),
+                };
                 result?;
                 match &job.outcome {
-                    Status::Success => println!("Trauma: completed download {}", job.id),
-                    Status::Skipped(_) => {
+                    Outcome::Fetch(_) => println!("Trauma: returned in-memory fetch {}", job.id),
+                    Outcome::Download(Status::Success) => {
+                        println!("Trauma: completed download {}", job.id)
+                    }
+                    Outcome::Download(Status::Skipped(_)) => {
                         println!("Trauma: download {} already saved and verified", job.id)
                     }
-                    Status::Fail(error) => println!("Trauma: failed download {}: {error}", job.id),
-                    Status::NotStarted => {
+                    Outcome::Download(Status::Fail(error)) => {
+                        println!("Trauma: failed download {}: {error}", job.id)
+                    }
+                    Outcome::Download(Status::NotStarted) => {
                         println!("Trauma: failed download {}: transfer did not start", job.id)
                     }
                 }
+                let (ack, trailing) = alongside(broker.done(job.id), &mut running).await;
+                ack?;
+                more.extend(trailing);
+                completed.extend(more);
                 claimed.remove(&job.id);
                 if let Some(name) = job.name {
                     names.remove(&name);
                 }
-                completed.extend(more);
             }
             for _ in 0..pending.len() {
                 let job = pending.pop_front().expect("pending length");
                 if names.insert(job.name.clone()) {
                     let future = action(job.download, job.received);
-                    running.push(async move {
+                    running.push(Running::Download(alloc::boxed::Box::pin(async move {
                         let outcome = future.await;
                         Completion {
                             id: job.id,
                             name: Some(job.name),
-                            outcome,
+                            outcome: Outcome::Download(outcome),
                         }
-                    });
+                    })));
                 } else {
                     pending.push_back(job);
                 }
@@ -292,6 +532,31 @@ mod executor {
                         if !claimed.insert(id) {
                             return Err("broker repeated an in-flight job id".to_string());
                         }
+                        if job.kind == JobKind::Fetch {
+                            match fetch_request(job) {
+                                Ok(job) => {
+                                    println!("Trauma: accepted in-memory fetch {id}");
+                                    let future = fetch_action(job);
+                                    running.push(Running::Fetch(alloc::boxed::Box::pin(async move {
+                                        let reply = future.await;
+                                        Completion {
+                                            id,
+                                            name: None,
+                                            outcome: Outcome::Fetch(reply),
+                                        }
+                                    })));
+                                }
+                                Err(error) => {
+                                    println!("Trauma: rejected fetch {id}: {error}");
+                                    completed.push_back(Completion {
+                                        id,
+                                        name: None,
+                                        outcome: Outcome::Fetch(reply_failure(-4)),
+                                    });
+                                }
+                            }
+                            continue;
+                        }
                         match planned(job) {
                             Ok(job) => {
                                 println!("Trauma: accepted download {id}: {}", job.name);
@@ -302,7 +567,7 @@ mod executor {
                                 completed.push_back(Completion {
                                     id,
                                     name: None,
-                                    outcome: Status::Fail(error),
+                                    outcome: Outcome::Download(Status::Fail(error)),
                                 });
                             }
                         }
@@ -324,6 +589,7 @@ mod executor {
         use crate::downloader::Downloader;
         struct KernelBroker {
             next: String,
+            reply: String,
             done: String,
         }
         impl Broker for KernelBroker {
@@ -331,6 +597,16 @@ mod executor {
                 trueos::async_fs::read_file(self.next.as_bytes())
                     .await
                     .map_err(|e| format!("download queue read: {e:?}"))
+            }
+            async fn reply(&mut self, id: u64, bytes: &[u8]) -> Result<(), String> {
+                let path = format!("{}/{id}", self.reply);
+                loop {
+                    match trueos::async_fs::write_file(path.as_bytes(), bytes).await {
+                        Ok(()) => return Ok(()),
+                        Err(-3) => tokio::time::sleep(POLL_INTERVAL).await,
+                        Err(error) => return Err(format!("fetch reply: {error:?}")),
+                    }
+                }
             }
             async fn done(&mut self, id: u64) -> Result<(), String> {
                 trueos::async_fs::write_file(self.done.as_bytes(), &id.to_le_bytes())
@@ -346,22 +622,27 @@ mod executor {
         println!("Trauma: Hull download worker {generation}; saving to {DOWNLOAD_DIRECTORY}");
         let mut broker = KernelBroker {
             next: format!("vFile:hulldownloads/next/{generation}"),
+            reply: format!("vFile:hulldownloads/reply/{generation}"),
             done: format!("vFile:hulldownloads/done/{generation}"),
         };
-        execute(&mut broker, |download, received| {
-            let prepared = &prepared;
-            async move {
-                if let Some(bytes) = received {
-                    crate::downloader::Downloader::builder()
-                        .directory(DOWNLOAD_DIRECTORY)
-                        .build()
-                        .save_received(&download, &bytes)
-                        .await
-                } else {
-                    prepared.download_one(&download).await.status().clone()
+        execute(
+            &mut broker,
+            |download, received| {
+                let prepared = &prepared;
+                async move {
+                    if let Some(bytes) = received {
+                        crate::downloader::Downloader::builder()
+                            .directory(DOWNLOAD_DIRECTORY)
+                            .build()
+                            .save_received(&download, &bytes)
+                            .await
+                    } else {
+                        prepared.download_one(&download).await.status().clone()
+                    }
                 }
-            }
-        })
+            },
+            |request| fetch_in_memory(request),
+        )
         .await
     }
 
@@ -422,6 +703,7 @@ mod executor {
         struct State {
             queue: VecDeque<Vec<u8>>,
             leased: BTreeSet<u64>,
+            replies: Vec<(u64, Vec<u8>)>,
             done: Vec<u64>,
             active: BTreeSet<String>,
             max_active: usize,
@@ -477,6 +759,10 @@ mod executor {
                 }
                 guard.returned = true;
                 Ok(response)
+            }
+            async fn reply(&mut self, _id: u64, _bytes: &[u8]) -> Result<(), String> {
+                self.state.borrow_mut().replies.push((_id, _bytes.to_vec()));
+                Ok(())
             }
             async fn done(&mut self, id: u64) -> Result<(), String> {
                 if self.fail_done {
@@ -553,7 +839,7 @@ mod executor {
                         assert!(state.borrow_mut().active.remove(&name));
                         Status::Success
                     }
-                })
+                }, |_| async { reply_failure(-4) })
                 .await
                 .unwrap();
                 let state = state.borrow();
@@ -564,6 +850,50 @@ mod executor {
                 assert!(state.late_started_concurrently);
                 assert!(!state.cancelled_io);
                 assert!(state.active.is_empty() && state.leased.is_empty());
+            });
+        }
+        #[test]
+        fn in_memory_fetch_is_replied_before_the_job_is_acknowledged() {
+            runtime().block_on(async {
+                let state = Rc::new(RefCell::new(State::default()));
+                let url = "https://fixture.test/page?q=1";
+                let referrer = "https://fixture.test/";
+                let body = b"{\"value\":true}";
+                let mut frame = vec![b'F'];
+                frame.extend_from_slice(&7u64.to_le_bytes());
+                frame.extend_from_slice(&0x55u64.to_le_bytes());
+                frame.push(2);
+                frame.extend_from_slice(&(url.len() as u16).to_le_bytes());
+                frame.extend_from_slice(&(referrer.len() as u16).to_le_bytes());
+                frame.extend_from_slice(&(body.len() as u32).to_le_bytes());
+                frame.extend_from_slice(url.as_bytes());
+                frame.extend_from_slice(referrer.as_bytes());
+                frame.extend_from_slice(body);
+                state.borrow_mut().queue.push_back(frame);
+                let mut broker = FakeBroker {
+                    state: state.clone(),
+                    startup_waits: 0,
+                    fail_done: false,
+                    delay: false,
+                };
+                execute(
+                    &mut broker,
+                    |_, _| async { panic!("fetch must not enter the file downloader") },
+                    |request| async move {
+                        assert_eq!(request.method, transport::Method::POST);
+                        assert_eq!(request.url.as_str(), url);
+                        assert_eq!(request.referrer.as_deref(), Some(referrer));
+                        assert_eq!(request.body.as_deref(), Some(body.as_slice()));
+                        reply_response(201, "https://fixture.test/final", "application/json", b"{}")
+                    },
+                )
+                .await
+                .unwrap();
+                let state = state.borrow();
+                assert_eq!(state.replies.len(), 1);
+                assert_eq!(state.replies[0].0, 7);
+                assert_eq!(state.done, vec![7]);
+                assert_eq!(state.leased.len(), 0);
             });
         }
         #[test]
@@ -591,7 +921,7 @@ mod executor {
                     assert!(received.is_none());
                     state.borrow_mut().starts += 1;
                     async { Status::Success }
-                })
+                }, |_| async { reply_failure(-4) })
                 .await
                 .unwrap();
                 assert_eq!(state.borrow().starts, 1);
@@ -601,7 +931,11 @@ mod executor {
                     .queue
                     .push_back(frame(5, "http://fixture.test/ok", "ok"));
                 broker.fail_done = true;
-                assert!(execute(&mut broker, |_, _| async { Status::Success })
+                assert!(execute(
+                    &mut broker,
+                    |_, _| async { Status::Success },
+                    |_| async { reply_failure(-4) },
+                )
                     .await
                     .is_err());
                 assert!(state.borrow().leased.contains(&5)); // observer can requeue
@@ -659,13 +993,13 @@ mod executor {
             let a = planned(Job {
                 id: 1,
                 payload: b"https://fixture.test/a#one\0same.bin".to_vec(),
-                received: false,
+                kind: JobKind::Download,
             })
             .unwrap();
             let b = planned(Job {
                 id: 2,
                 payload: b"https://fixture.test/a#two\0same.bin".to_vec(),
-                received: false,
+                kind: JobKind::Download,
             })
             .unwrap();
             assert_eq!(a.name, b.name);
