@@ -2077,4 +2077,37 @@ mod image_layout_tests {
             Some(b"inline()".as_slice())
         );
     }
+    #[test]
+    fn canvas_uses_replaced_sizing_and_renders_centered_placeholder() {
+        let document = rp5::parse(
+            "<canvas id='default'></canvas><canvas id='sized' width='640' height='360' style='display:block'></canvas>",
+        );
+        let mut css = css::Css::default();
+        css.parse_document(&document, "https://example.com/");
+        let export = layout::compute_for_render(&document, &css, (1280, 720)).unwrap();
+        let geometry = layout::compute_geometry(
+            &document,
+            &css,
+            (1280, 720),
+            &hashbrown::HashMap::new(),
+        )
+        .unwrap();
+        let mut canvas_rects = Vec::new();
+        for (id, node) in document.nodes.iter().enumerate() {
+            if matches!(&node.kind, rp5::NodeKind::Element { name, .. } if name == "canvas") {
+                canvas_rects.push(geometry.rects[id].unwrap());
+            }
+        }
+        assert_eq!(canvas_rects.len(), 2);
+        assert_eq!((canvas_rects[0][2], canvas_rects[0][3]), (300.0, 150.0));
+        assert_eq!((canvas_rects[1][2], canvas_rects[1][3]), (640.0, 360.0));
+        let placeholders: Vec<_> = export
+            .text_runs
+            .iter()
+            .filter(|run| run.text == "Canvas Placeholder")
+            .collect();
+        assert_eq!(placeholders.len(), 2);
+        assert!(placeholders[1].x > canvas_rects[1][0]);
+        assert!(placeholders[1].baseline_y > canvas_rects[1][1]);
+    }
 }

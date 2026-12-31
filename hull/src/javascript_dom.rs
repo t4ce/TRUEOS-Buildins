@@ -216,6 +216,7 @@ fn install_gateway_with_scripts(
         .replace("/* HULL_FETCH */", include_str!("javascript_fetch.js"))
         .replace("/* HULL_MEDIA */", include_str!("javascript_media.js"))
         .replace("/* HULL_DOM_COMPAT */", include_str!("javascript_dom_compat.js"))
+        .replace("/* HULL_CANVAS_2D */", include_str!("javascript_canvas2d.js"))
         .replace("/* HULL_DOM_INPUT */", include_str!("javascript_dom_input.js"))
         .replace(
             "/* HULL_DOM_EVENTS */",

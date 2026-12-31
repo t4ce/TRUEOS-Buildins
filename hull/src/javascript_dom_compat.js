@@ -275,55 +275,7 @@
         execCommand: {configurable:true, writable:true, value:function () { return false; }},
     });
 
-    const canvasContexts = new WeakMap();
-    function canvasContext(canvas) {
-        if (canvasContexts.has(canvas)) return canvasContexts.get(canvas);
-        const noop = function () {};
-        const context = {
-            canvas, fillStyle:'#000000', strokeStyle:'#000000', globalAlpha:1,
-            globalCompositeOperation:'source-over', font:'10px sans-serif', textAlign:'start',
-            textBaseline:'alphabetic', lineWidth:1, lineCap:'butt', lineJoin:'miter',
-            imageSmoothingEnabled:true, shadowColor:'transparent', shadowBlur:0,
-            shadowOffsetX:0, shadowOffsetY:0,
-            save:noop, restore:noop, scale:noop, rotate:noop, translate:noop, transform:noop,
-            setTransform:noop, resetTransform:noop, clearRect:noop, fillRect:noop, strokeRect:noop,
-            beginPath:noop, closePath:noop, moveTo:noop, lineTo:noop, bezierCurveTo:noop,
-            quadraticCurveTo:noop, arc:noop, arcTo:noop, ellipse:noop, rect:noop, fill:noop,
-            stroke:noop, clip:noop, fillText:noop, strokeText:noop, drawImage:noop,
-            putImageData:noop,
-            createLinearGradient(){ return {addColorStop:noop}; },
-            createRadialGradient(){ return {addColorStop:noop}; },
-            createPattern(){ return null; },
-            measureText(text) {
-                const size = parseFloat(`${this.font}`) || 10;
-                // Hull's only font is the fixed 6:11 microfont.
-                const width = `${text}`.length * size * 6 / 11;
-                return {width, actualBoundingBoxAscent:size * 0.8, actualBoundingBoxDescent:size * 0.2, fontBoundingBoxAscent:size * 0.8, fontBoundingBoxDescent:size * 0.2};
-            },
-            getImageData(x, y, width, height) {
-                width = Math.max(0, width | 0); height = Math.max(0, height | 0);
-                if (!Number.isFinite(width) || !Number.isFinite(height) || width * height > 1024 * 1024)
-                    throw new RangeError('canvas image data exceeds 1 MiB');
-                return {width, height, data:new Uint8ClampedArray(width * height * 4)};
-            },
-            createImageData(width, height) {
-                width = Math.max(0, width | 0); height = Math.max(0, height | 0);
-                if (width * height > 1024 * 1024) throw new RangeError('canvas image data exceeds 1 MiB');
-                return {width, height, data:new Uint8ClampedArray(width * height * 4)};
-            },
-            isPointInPath(){ return false; },
-            isPointInStroke(){ return false; },
-        };
-        canvasContexts.set(canvas, context);
-        return context;
-    }
-    Object.defineProperty(Element.prototype, 'getContext', {
-        configurable: true, writable: true,
-        value: function getContext(type) {
-            if (state(this).name !== 'CANVAS' || state(this).namespace !== htmlNamespace) return null;
-            return `${type}` === '2d' ? canvasContext(this) : null;
-        },
-    });
+/* HULL_CANVAS_2D */
 
     function nodeArguments(values) {
         const nodes = [];

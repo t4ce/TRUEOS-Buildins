@@ -395,3 +395,40 @@ fn select_options_and_element_scroll_methods_work() {
     "#,
     );
 }
+
+#[test]
+fn spec_canvas2d_hull_supports_state_transforms_paths_and_exports() {
+    let (mut engine, _) = fixture(r#"<canvas id="c"></canvas>"#);
+    evaluate(
+        &mut engine,
+        r#"
+        const c = document.getElementById('c');
+        if (c.width !== 300 || c.height !== 150) throw Error('default size');
+        c.width = 640; c.height = 320;
+        if (c.width !== 640 || c.height !== 320) throw Error('updated size');
+        const ctx = c.getContext('2d');
+        if (!(ctx instanceof CanvasRenderingContext2D) || ctx.canvas !== c) throw Error('ctx identity');
+        ctx.save();
+        ctx.translate(10, 20);
+        ctx.scale(2, 3);
+        const m = ctx.getTransform();
+        if (!(m instanceof DOMMatrix) || m.a !== 2 || m.d !== 3 || m.e !== 10 || m.f !== 20) throw Error('transform');
+        ctx.setLineDash([4, 2, 1]);
+        if (ctx.getLineDash().length !== 6) throw Error('lineDash');
+        ctx.restore();
+        if (!ctx.getTransform().isIdentity || ctx.getLineDash().length !== 0) throw Error('restore');
+        const path = new Path2D();
+        path.roundRect(0, 0, 10, 10, 2);
+        ctx.fill(path);
+        const grad = ctx.createConicGradient(0, 10, 10);
+        grad.addColorStop(0, '#fff');
+        const pat = ctx.createPattern(c, 'repeat');
+        pat.setTransform(new DOMMatrix());
+        const tm = ctx.measureText('hello');
+        if (!(tm instanceof TextMetrics) || tm.width <= 0) throw Error('TextMetrics');
+        const img = ctx.createImageData(4, 4);
+        if (!(img instanceof ImageData) || img.data.length !== 64) throw Error('ImageData');
+        if (!c.toDataURL().startsWith('data:image/png;base64,')) throw Error('toDataURL');
+    "#,
+    );
+}
