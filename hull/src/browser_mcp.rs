@@ -251,7 +251,7 @@ impl Service {
         else {
             return Dispatch::Immediate((400, String::new()));
         };
-        let Ok(headers) = core::str::from_utf8(&bytes[..header_end]) else {
+        let Ok(headers) = core::str::from_utf8(&bytes[..header_end - 4]) else {
             return Dispatch::Immediate((400, String::new()));
         };
         let mut lines = headers.lines();
