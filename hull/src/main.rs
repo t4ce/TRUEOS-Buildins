@@ -77,7 +77,7 @@ struct Hull {
     pointer: Option<(f64, f64)>,
     tooltip: Option<links::HoverTooltip>,
     hovered_link: Option<rp5::NodeId>,
-    provider: Option<ProviderMenu>,
+    select_menu: Option<SelectMenu>,
     layout_export: Option<layout::Export>,
     viewport: viewport::Viewport,
     shift_scroll: bool,
@@ -117,7 +117,7 @@ struct QueuedNavigation {
     new_shell: bool,
 }
 
-struct ProviderMenu {
+struct SelectMenu {
     select: layout::SelectBox,
     open: bool,
     opened_at: Option<crate::execution::Instant>,
@@ -127,7 +127,7 @@ struct ProviderMenu {
     open_below: bool,
 }
 
-impl ProviderMenu {
+impl SelectMenu {
     fn new(select: layout::SelectBox) -> Self {
         let row_height = (select.font_size * 1.6).max(30.0);
         Self {
@@ -191,40 +191,30 @@ impl Hull {
         }
     }
 
-    fn refresh_provider_from_layout(&mut self, layout: &layout::Export) {
-        self.provider = layout
-            .select_boxes
-            .iter()
-            .find(|select| {
-                select.labels.iter().any(|label| label == "Google")
-                    && select.labels.iter().any(|label| label == "OpenAI")
-            })
-            .cloned()
-            .map(ProviderMenu::new);
-    }
-
-    fn mark_provider_dirty(&mut self) {
+    fn mark_select_dirty(&mut self) {
         self.scene_dirty = true;
         self.frame_dirty = true;
-        self.redraw_reason = "provider";
+        self.redraw_reason = "select";
         if let Some(window) = &self.window {
             window.request_redraw();
         }
     }
 
-    fn provider_panel_rect(&self) -> Option<([f32; 4], bool)> {
-        let provider = self.provider.as_ref()?;
-        let [left, top, width, height] = self.viewport.clip_rect(provider.select.rect)?;
+    fn select_panel_rect_for(
+        &self,
+        select: &layout::SelectBox,
+        row_height: f32,
+    ) -> Option<([f32; 4], bool)> {
+        let [left, top, width, height] = self.viewport.clip_rect(select.rect)?;
         let [origin_x, origin_y, viewport_width, viewport_height] = self.viewport.content_rect();
         let (origin_x, origin_y) = (origin_x as f32, origin_y as f32);
-        let max_text = provider
-            .select
+        let max_text = select
             .labels
             .iter()
-            .map(|label| layout::estimate_text_width(label, provider.select.font_size))
+            .map(|label| layout::estimate_text_width(label, select.font_size))
             .fold(0.0_f32, f32::max);
         let panel_width = width.max(max_text + 12.0 + 18.0);
-        let panel_height = provider.select.labels.len() as f32 * provider.row_height + 12.0;
+        let panel_height = select.labels.len() as f32 * row_height + 12.0;
         let x = left.clamp(
             origin_x + 4.0,
             (origin_x + viewport_width as f32 - panel_width - 4.0).max(origin_x + 4.0),
@@ -239,62 +229,57 @@ impl Hull {
         Some(([x, y, panel_width, panel_height], open_below))
     }
 
-    fn open_provider(&mut self) -> bool {
-        let Some((panel, open_below)) = self.provider_panel_rect() else {
+    fn open_select(&mut self, select: layout::SelectBox) -> bool {
+        let mut menu = SelectMenu::new(select);
+        let Some((panel, open_below)) =
+            self.select_panel_rect_for(&menu.select, menu.row_height)
+        else {
             return false;
         };
-        let Some(provider) = &mut self.provider else {
-            return false;
-        };
-        provider.open = true;
-        provider.opened_at = Some(crate::execution::Instant::now());
-        provider.panel = Some(panel);
-        provider.open_below = open_below;
-        provider.hovered = None;
-        self.mark_provider_dirty();
+        menu.open = true;
+        menu.opened_at = Some(crate::execution::Instant::now());
+        menu.panel = Some(panel);
+        menu.open_below = open_below;
+        self.select_menu = Some(menu);
+        self.mark_select_dirty();
         true
     }
 
-    fn close_provider(&mut self) {
-        if let Some(provider) = &mut self.provider {
-            provider.open = false;
-            provider.opened_at = None;
-            provider.panel = None;
-            provider.hovered = None;
-        }
+    fn close_select(&mut self) {
+        self.select_menu = None;
     }
 
-    fn provider_animating(&self) -> bool {
-        self.provider
+    fn select_animating(&self) -> bool {
+        self.select_menu
             .as_ref()
-            .is_some_and(|provider| provider.open && provider.progress() < 1.0)
+            .is_some_and(|menu| menu.open && menu.progress() < 1.0)
     }
 
     fn dropdown_overlay(&self) -> Option<render::DropdownOverlay<'_>> {
-        let provider = self.provider.as_ref()?;
-        if !provider.open {
+        let menu = self.select_menu.as_ref()?;
+        if !menu.open {
             return None;
         }
-        let panel = provider.panel?;
-        let travel = (1.0 - provider.progress()) * 10.0;
-        let offset_y = if provider.open_below { -travel } else { travel };
+        let panel = menu.panel?;
+        let travel = (1.0 - menu.progress()) * 10.0;
+        let offset_y = if menu.open_below { -travel } else { travel };
         Some(render::DropdownOverlay {
             panel,
-            labels: &provider.select.labels,
-            selected: provider.select.selected,
-            hovered: provider.hovered,
-            font_size: provider.select.font_size,
-            row_height: provider.row_height,
+            labels: &menu.select.labels,
+            selected: menu.select.selected,
+            hovered: menu.hovered,
+            font_size: menu.select.font_size,
+            row_height: menu.row_height,
             offset: [0.0, offset_y],
         })
     }
 
-    fn refresh_provider_hover(&mut self) {
-        let next = self.provider.as_ref().and_then(|provider| {
-            if !provider.open {
+    fn refresh_select_hover(&mut self) {
+        let next = self.select_menu.as_ref().and_then(|menu| {
+            if !menu.open {
                 return None;
             }
-            let panel = provider.panel?;
+            let panel = menu.panel?;
             let (x, y) = self.pointer?;
             let (x, y) = (x as f32, y as f32);
             if x < panel[0] || x >= panel[0] + panel[2] || y < panel[1] + 6.0
@@ -302,83 +287,113 @@ impl Hull {
             {
                 return None;
             }
-            let row = ((y - panel[1] - 6.0) / provider.row_height).floor() as usize;
-            (row < provider.select.labels.len()).then_some(row)
+            let row = ((y - panel[1] - 6.0) / menu.row_height).floor() as usize;
+            (row < menu.select.labels.len()).then_some(row)
         });
-        if let Some(provider) = &mut self.provider
-            && provider.hovered != next
+        if let Some(menu) = &mut self.select_menu
+            && menu.hovered != next
         {
-            provider.hovered = next;
-            self.mark_provider_dirty();
+            menu.hovered = next;
+            self.mark_select_dirty();
         }
     }
 
-    fn apply_provider_selection(&mut self, options: &[rp5::NodeId], selected: usize) {
-        let Some(document) = &mut self.document else {
-            return;
-        };
-        for (index, &node) in options.iter().enumerate() {
-            if let rp5::NodeKind::Element { attrs, .. } = &mut document.nodes[node].kind {
-                if index == selected {
-                    if !attrs.iter().any(|attr| attr.name == "selected") {
-                        attrs.push(rp5::Attribute {
-                            name: "selected".into(),
-                            value: String::new(),
-                            namespace: None,
-                            prefix: None,
-                        });
+    fn apply_select_selection(&mut self, select: &layout::SelectBox, selected: usize) {
+        if let Some(document) = &mut self.document {
+            for (index, &node) in select.option_nodes.iter().enumerate() {
+                if let rp5::NodeKind::Element { attrs, .. } = &mut document.nodes[node].kind {
+                    if index == selected {
+                        if !attrs.iter().any(|attr| attr.name == "selected") {
+                            attrs.push(rp5::Attribute {
+                                name: "selected".into(),
+                                value: String::new(),
+                                namespace: None,
+                                prefix: None,
+                            });
+                        }
+                    } else {
+                        attrs.retain(|attr| attr.name != "selected");
                     }
-                } else {
-                    attrs.retain(|attr| attr.name != "selected");
                 }
             }
         }
+        if let Some(&option) = select.option_nodes.get(selected)
+            && let Some(javascript) = &mut self.javascript
+        {
+            let window_id = self
+                .window
+                .as_ref()
+                .map_or(0, |window| window.trueos_window_id());
+            javascript_input::forward(
+                javascript,
+                self.generation,
+                serde_json::json!({
+                    "kind":"__hull_dom_select",
+                    "window_id":window_id,
+                    "select":select.node,
+                    "option":option,
+                }),
+            );
+        }
     }
 
-    fn provider_click(&mut self, x: f64, y: f64) -> bool {
+    fn select_click(&mut self, x: f64, y: f64) -> bool {
         let (x, y) = (x as f32, y as f32);
-        let (inside_select, inside_panel, row) = {
-            let Some(provider) = self.provider.as_ref() else {
-                return false;
-            };
+        if let Some(menu) = self.select_menu.as_ref() {
             let inside_select = self
                 .viewport
-                .clip_rect(provider.select.rect)
+                .clip_rect(menu.select.rect)
                 .is_some_and(|rect| {
                     x >= rect[0] && x < rect[0] + rect[2] && y >= rect[1] && y < rect[1] + rect[3]
                 });
-            let (inside_panel, row) = if provider.open
-                && let Some(panel) = provider.panel
-                && x >= panel[0]
-                && x < panel[0] + panel[2]
-                && y >= panel[1]
-                && y < panel[1] + panel[3]
-            {
-                let row = ((y - panel[1] - 6.0) / provider.row_height).floor();
-                (row >= 0.0 && (row as usize) < provider.select.labels.len(), (row as usize).max(0))
-            } else {
-                (false, 0)
-            };
-            (inside_select, inside_panel, row)
-        };
-        if self.provider.as_ref().is_some_and(|provider| provider.open) {
-            if inside_panel {
-                let options = self.provider.as_ref().unwrap().select.option_nodes.clone();
-                self.close_provider();
-                self.apply_provider_selection(&options, row);
-                self.layout_attempted = false;
-                self.mark_provider_dirty();
+            let row = menu.panel.and_then(|panel| {
+                if x < panel[0]
+                    || x >= panel[0] + panel[2]
+                    || y < panel[1]
+                    || y >= panel[1] + panel[3]
+                {
+                    return None;
+                }
+                let row = ((y - panel[1] - 6.0) / menu.row_height).floor();
+                (row >= 0.0 && (row as usize) < menu.select.labels.len())
+                    .then_some(row as usize)
+            });
+            if let Some(row) = row {
+                let select = menu.select.clone();
+                let changed = row != select.selected;
+                self.close_select();
+                if changed {
+                    self.apply_select_selection(&select, row);
+                    self.layout_attempted = false;
+                }
+                self.mark_select_dirty();
                 return true;
             }
-            self.close_provider();
-            self.mark_provider_dirty();
-            return inside_select;
+            self.close_select();
+            self.mark_select_dirty();
+            if inside_select {
+                return true;
+            }
+            return self
+                .select_at(x, y)
+                .is_some_and(|select| self.open_select(select));
         }
-        if inside_select {
-            self.open_provider()
-        } else {
-            false
-        }
+        self.select_at(x, y)
+            .is_some_and(|select| self.open_select(select))
+    }
+
+    fn select_at(&self, x: f32, y: f32) -> Option<layout::SelectBox> {
+        self.layout_export.as_ref().and_then(|layout| {
+            layout.select_boxes.iter().rev().find_map(|select| {
+                self.viewport.clip_rect(select.rect).and_then(|rect| {
+                    (x >= rect[0]
+                        && x < rect[0] + rect[2]
+                        && y >= rect[1]
+                        && y < rect[1] + rect[3])
+                        .then(|| select.clone())
+                })
+            })
+        })
     }
 
     fn note_scroll(&mut self, changed: bool) -> bool {
@@ -747,7 +762,7 @@ impl Hull {
                 self.links = links::Links::default();
                 self.tooltip = None;
                 self.hovered_link = None;
-                self.provider = None;
+                self.select_menu = None;
                 self.html = None;
                 self.document = None;
                 self.document_scroll.clear();
@@ -1324,7 +1339,7 @@ impl ApplicationHandler for Hull {
                         ),
                     }
                 }
-                self.refresh_provider_from_layout(&layout);
+                self.close_select();
                 self.static_scene = {
                     let dropdown = self.dropdown_overlay();
                     render::static_scene(
@@ -1389,7 +1404,7 @@ impl ApplicationHandler for Hull {
                 self.open_link(navigation.url, navigation.new_shell);
             }
         }
-        if self.provider_animating() {
+        if self.select_animating() {
             self.scene_dirty = true;
             self.frame_dirty = true;
             if let Some(window) = &self.window {
@@ -1447,7 +1462,7 @@ impl ApplicationHandler for Hull {
                 self.links.cancel();
                 self.tooltip = None;
                 self.hovered_link = None;
-                self.provider = None;
+                self.select_menu = None;
                 self.frame_dirty = true;
                 self.redraw_reason = "resize";
                 self.viewport.resize(size.width, size.height);
@@ -1479,7 +1494,7 @@ impl ApplicationHandler for Hull {
                     .then_some((position.x, position.y));
                 self.refresh_tooltip();
                 self.refresh_hover();
-                self.refresh_provider_hover();
+                self.refresh_select_hover();
                 Ok(())
             }
             WindowEvent::PointerButton {
@@ -1490,7 +1505,7 @@ impl ApplicationHandler for Hull {
                 ..
             } => {
                 if !(state == ElementState::Pressed
-                    && self.provider_click(position.x, position.y))
+                    && self.select_click(position.x, position.y))
                     && self.published_generation == Some(self.generation)
                 {
                     if let Some(action) = self.links.button(
@@ -1518,10 +1533,10 @@ impl ApplicationHandler for Hull {
                 self.pointer = None;
                 self.refresh_tooltip();
                 self.refresh_hover();
-                let was_open = self.provider.as_ref().is_some_and(|provider| provider.open);
-                self.close_provider();
+                let was_open = self.select_menu.is_some();
+                self.close_select();
                 if was_open {
-                    self.mark_provider_dirty();
+                    self.mark_select_dirty();
                 }
                 Ok(())
             }

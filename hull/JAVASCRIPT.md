@@ -72,8 +72,17 @@ subtrees are hidden from Taffy, while Wikipedia
 so pre-rendered formula fallbacks can be used.
 Single-line `<select>` controls are atomic Taffy leaves: their `<option>` and
 `<optgroup>` descendants stay out of the layout tree, while the selected or
-first option label and a small chevron are painted in one box. Multiple-select
-and `size > 1` listboxes retain the ordinary descendant layout.
+first option label and a small chevron are painted in one box. Every visible
+single-line select box opens the retained O1UI5 option panel when clicked;
+choosing a row updates the selected option, requests a fresh label layout and
+forwards a native commit into QuickJS. The live select then dispatches trusted
+bubbling `input` and `change` events, so page listeners run normally. This path
+is shared by the start-page provider control and application selects such as
+Monaco's language choice. Multiple-select and `size > 1` listboxes retain the
+ordinary descendant layout.
+An HTML `<details>` without an `open` attribute renders only its first direct
+`<summary>` child. All other descendants are excluded from layout and paint
+until `open` is present; open details elements render normally.
 CSS `overflow: hidden|clip|scroll|auto` establishes the corresponding Taffy
 scroll-container behavior and clips descendant paint. Clipped content does not
 inflate Hull's outer document scroll extent; this keeps editor and panel guards

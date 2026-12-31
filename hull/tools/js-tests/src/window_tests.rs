@@ -355,7 +355,21 @@ fn winit_dom_bridge_delivers_hover_focus_keyboard_and_input_events() {
     css.parse_document(&frozen, "https://fixture.test/input");
     css.freeze();
     runtime.set_css_snapshot(css.snapshot(1));
-    let records = [
+    let select_id = (0..frozen.nodes.len())
+        .find(|&id| {
+            frozen
+                .element(id)
+                .is_some_and(|(_, _, attrs)| attrs.iter().any(|a| a.name == "id" && a.value == "choice"))
+        })
+        .unwrap();
+    let option_id = (0..frozen.nodes.len())
+        .find(|&id| {
+            frozen
+                .element(id)
+                .is_some_and(|(name, _, attrs)| name == "option" && attrs.iter().any(|a| a.name == "value" && a.value == "b"))
+        })
+        .unwrap();
+    let mut records = vec![
         json!({"kind":"__hull_dom_pointermove","window_id":1,"x":50.0,"y":30.0,"pointer_id":7,"pointer_type":"mouse","primary":true}),
         json!({"kind":"__hull_dom_pointerdown","window_id":1,"x":50.0,"y":30.0,"button":0,"pointer_id":7}),
         json!({"kind":"__hull_dom_pointerup","window_id":1,"x":50.0,"y":30.0,"button":0,"pointer_id":7}),
@@ -368,6 +382,7 @@ fn winit_dom_bridge_delivers_hover_focus_keyboard_and_input_events() {
         json!({"kind":"__hull_dom_keydown","window_id":1,"key":"q","code":"KeyQ","text":"q","repeat":false}),
         json!({"kind":"__hull_dom_keyup","window_id":1,"key":"q","code":"KeyQ","text":null,"repeat":false}),
     ];
+    records.push(json!({"kind":"__hull_dom_select","window_id":1,"select":select_id,"option":option_id}));
     for record in &records {
         assert!(matches!(runtime.enqueue_input(1, record.clone()), EnqueueResult::Accepted));
     }
@@ -393,11 +408,12 @@ fn winit_dom_bridge_delivers_hover_focus_keyboard_and_input_events() {
                 'card:click!', 'card:keydown:k!', 'card:keyup:k!', 'card:wheel!', 'card:pointerleave!',
                 'field:pointerover!', 'field:pointerenter!', 'field:pointerdown!',
                 'field:focus!', 'field:focusin!', 'field:keydown:q!', 'field:input:q!',
-                'field:keyup:q!',
+                'field:keyup:q!', 'choice:input!', 'choice:change!', 'choice:change-value:b',
             ];
             for (const event of required) if (!events.includes(event)) throw Error('missing ' + event + ' in ' + events);
             if (document.activeElement !== field) throw Error('activeElement');
             if (field.value !== 'q') throw Error('value ' + field.value);
+            if (document.getElementById('choice').value !== 'b') throw Error('select value');
             if (document.elementFromPoint(50, 140) !== field) throw Error('elementFromPoint');
             "#
             .into(),

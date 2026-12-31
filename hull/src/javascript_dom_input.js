@@ -329,6 +329,16 @@
         });
         dispatchTrusted(target, event);
     }
+    function selectCommitted(record) {
+        const select=wrap(record.select), option=wrap(record.option);
+        if(!select||!option||domTag(select)!=='select'||domTag(option)!=='option')return;
+        const options=select.querySelectorAll('option');
+        if(![...options].includes(option))return;
+        for(const candidate of options)attribute(candidate,'remove','selected');
+        attribute(option,'set','selected','');
+        dispatchTrusted(select,new Event('input',{bubbles:true}));
+        dispatchTrusted(select,new Event('change',{bubbles:true}));
+    }
     function dispatchDomInputRecord(record) {
         if (!record || typeof record.kind !== 'string' || !record.kind.startsWith('__hull_dom_')) return false;
         switch (record.kind) {
@@ -353,6 +363,7 @@
             case '__hull_dom_keydown': keyboardEvent(record, true); break;
             case '__hull_dom_keyup': keyboardEvent(record, false); break;
             case '__hull_dom_wheel': wheelEvent(record); break;
+            case '__hull_dom_select': selectCommitted(record); break;
             case '__hull_dom_modifiers':
                 domModifiers = {shift:!!record.shift, control:!!record.control, alt:!!record.alt, meta:!!record.meta};
                 break;

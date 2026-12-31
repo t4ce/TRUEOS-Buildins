@@ -452,6 +452,9 @@ fn export(
                 {
                     style.display = Display::None;
                 }
+                if hidden_by_closed_details(document, id) {
+                    style.display = Display::None;
+                }
                 // Hull has no MathML layout engine. Avoid turning every MathML
                 // token into a block; pages such as Wikipedia provide a
                 // pre-rendered fallback image alongside the MathML subtree.
@@ -2911,6 +2914,29 @@ fn single_line_select(document: &Document, id: HtmlId, attrs: &[rp5::Attribute])
             && attr.name == "size"
             && attr.value.trim().parse::<usize>().is_ok_and(|size| size > 1)
     })
+}
+
+fn hidden_by_closed_details(document: &Document, id: HtmlId) -> bool {
+    let Some(parent) = document.nodes[id].parent else {
+        return false;
+    };
+    let Some(("details", rp5::Namespace::Html, attrs)) = document.element(parent) else {
+        return false;
+    };
+    if attrs
+        .iter()
+        .any(|attr| attr.namespace.is_none() && attr.name == "open")
+    {
+        return false;
+    }
+    let summary = document.nodes[parent].children.iter().copied().find(|&child| {
+        document
+            .element(child)
+            .is_some_and(|(name, namespace, _)| {
+                name == "summary" && namespace == rp5::Namespace::Html
+            })
+    });
+    summary != Some(id)
 }
 
 fn select_options(document: &Document, id: HtmlId) -> Vec<HtmlId> {

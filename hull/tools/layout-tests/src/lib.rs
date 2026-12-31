@@ -777,6 +777,35 @@ mod tests {
         assert!(output.node_rects[select].unwrap()[3] <= 60.0);
     }
 
+    #[test]
+    fn closed_details_keeps_only_its_first_summary_visible() {
+        let (document, output) = export(
+            "<details id=closed><summary id=summary>folder</summary><div id=contents><p id=deep>secret</p></div></details>\
+             <details id=open open><summary>open</summary><div id=shown>visible</div></details>\
+             <details id=outer><summary>outer</summary><details id=inner open><summary>inner</summary><span id=inner-content>nested secret</span></details></details>",
+            "#contents{display:block!important}#shown{display:block}",
+        );
+        let by_id = |wanted: &str| {
+            (0..document.nodes.len())
+                .find(|&id| {
+                    document.element(id).is_some_and(|(_, _, attrs)| {
+                        attrs.iter().any(|attr| {
+                            attr.namespace.is_none() && attr.name == "id" && attr.value == wanted
+                        })
+                    })
+                })
+                .unwrap()
+        };
+        assert!(output.node_rects[by_id("summary")].is_some());
+        assert!(output.node_rects[by_id("contents")].is_none());
+        assert!(output.node_rects[by_id("deep")].is_none());
+        assert!(output.node_rects[by_id("shown")].is_some());
+        assert!(output.node_rects[by_id("inner")].is_none());
+        assert!(output.node_rects[by_id("inner-content")].is_none());
+        assert!(!output.svg.contains("secret"));
+        assert!(output.svg.contains(">visible</text>"));
+    }
+
     fn node<'a>(
         doc: &rp5::Document,
         result: &'a serde_json::Value,
