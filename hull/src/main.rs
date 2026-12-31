@@ -1148,6 +1148,13 @@ impl ApplicationHandler for Hull {
                 javascript_input::forward(javascript, self.generation, input);
             }
         }
+        let window_id = self.window.as_ref().unwrap().trueos_window_id();
+        let dom_inputs = javascript_input::dom_events(window_id, &event);
+        if let Some(javascript) = &mut self.javascript {
+            for input in dom_inputs {
+                javascript_input::forward(javascript, self.generation, input);
+            }
+        }
         if self.target.is_none() {
             return;
         }

@@ -204,6 +204,7 @@ fn install_gateway_with_scripts(
         .replace("/* HULL_STYLE */", include_str!("javascript_style.js"))
         .replace("/* HULL_MEDIA */", include_str!("javascript_media.js"))
         .replace("/* HULL_DOM_COMPAT */", include_str!("javascript_dom_compat.js"))
+        .replace("/* HULL_DOM_INPUT */", include_str!("javascript_dom_input.js"))
         .replace(
             "/* HULL_DOM_EVENTS */",
             include_str!("javascript_event_target.js"),
@@ -448,6 +449,17 @@ impl Gateway {
                 &self.css_snapshot,
                 &self.window,
                 node,
+            )));
+        }
+        if operation == "elementAt" {
+            let x = args.get(1).and_then(Value::as_f64).ok_or_else(|| failure("TypeError", "Expected x"))? as f32;
+            let y = args.get(2).and_then(Value::as_f64).ok_or_else(|| failure("TypeError", "Expected y"))? as f32;
+            return Ok(json!(self.geometry.element_at(
+                &self.document,
+                &self.css_snapshot,
+                &self.window,
+                x,
+                y,
             )));
         }
         let id = args

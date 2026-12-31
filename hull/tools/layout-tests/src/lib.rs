@@ -651,6 +651,19 @@ mod tests {
         assert_eq!(plain.hover_color, None);
     }
 
+    #[test]
+    fn mathml_tokens_are_hidden_and_fallback_images_stay_visible() {
+        let (_, output) = export(
+            "<math><semantics><mrow><mi>ZZMATH</mi><mo>=</mo><mn>1</mn></mrow><annotation>ZZANNOTATION</annotation></semantics></math><img class='mwe-math-fallback-image-inline' width='40' height='20' alt='formula'>",
+            "img { display: none; }",
+        );
+        assert!(!output.svg.contains("ZZMATH"), "MathML tokens reached layout");
+        assert!(!output.svg.contains("ZZANNOTATION"), "annotation reached layout");
+        assert_eq!(output.image_boxes.len(), 1);
+        assert!((output.image_boxes[0].rect[2] - 40.0).abs() < 1.0);
+        assert!((output.image_boxes[0].rect[3] - 20.0).abs() < 1.0);
+    }
+
     fn node<'a>(
         doc: &rp5::Document,
         result: &'a serde_json::Value,

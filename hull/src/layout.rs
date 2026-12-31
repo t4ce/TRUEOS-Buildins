@@ -269,7 +269,7 @@ fn export(
             ..Style::default()
         };
         match &node.kind {
-            NodeKind::Element { name, attrs, .. } => {
+            NodeKind::Element { name, namespace, attrs, .. } => {
                 // Native button baseline; authored CSS below still wins.
                 if name == "button"
                     || (name == "input"
@@ -364,6 +364,22 @@ fn export(
                 ) || attrs.iter().any(|attr| attr.name == "hidden")
                 {
                     style.display = Display::None;
+                }
+                // Hull has no MathML layout engine. Avoid turning every MathML
+                // token into a block; pages such as Wikipedia provide a
+                // pre-rendered fallback image alongside the MathML subtree.
+                if *namespace == rp5::Namespace::MathMl
+                    && matches!(name.as_str(), "math" | "annotation" | "annotation-xml")
+                {
+                    style.display = Display::None;
+                }
+                if name == "img"
+                    && (has_class(attrs, "mwe-math-fallback-image-inline")
+                        || has_class(attrs, "mwe-math-fallback-image-display"))
+                {
+                    style.display = Display::Block;
+                    inline[id] = true;
+                    contents[id] = false;
                 }
             }
             NodeKind::Document | NodeKind::Fragment => {
@@ -2336,6 +2352,14 @@ fn default_inline(tag: &str) -> bool {
             | "u"
             | "var"
     )
+}
+
+fn has_class(attrs: &[rp5::Attribute], class: &str) -> bool {
+    attrs.iter().any(|attr| {
+        attr.namespace.is_none()
+            && attr.name == "class"
+            && attr.value.split_ascii_whitespace().any(|name| name == class)
+    })
 }
 fn text_chunks(text: &str, whitespace: WhiteSpaceMetric) -> Vec<String> {
     if matches!(

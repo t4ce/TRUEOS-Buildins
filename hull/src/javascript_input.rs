@@ -4,9 +4,9 @@
 //! Standard Winit input translations are deliberately not forwarded a second
 //! time. Coordinates retain their native meaning; this adapter does not infer
 //! physical monitor distances or connect JavaScript to layout or painting.
-use alloc::{string::ToString, vec::Vec, borrow::ToOwned};
+use alloc::{format, string::{String, ToString}, vec::Vec, borrow::ToOwned};
 use serde_json::{Value, json};
-use winit::event::{Ime, WindowEvent};
+use winit::event::{ButtonSource, ElementState, Ime, MouseButton, PointerSource, WindowEvent};
 use winit::platform::trueos::{InputBatch, InputEvent, WindowExtTrueOS};
 use winit::window::Window;
 
@@ -183,4 +183,98 @@ pub(super) fn supplemental(window_id: u32, event: &WindowEvent) -> Option<Value>
     value["window_id"] = json!(window_id);
     value["source"] = json!("winit-window-state");
     Some(value)
+}
+
+/// Winit's already-translated HID events joined to the page realm's DOM lane.
+/// Raw routed records remain untouched on `hullInput`; these records carry the
+/// viewport-space coordinates and key text needed for ordinary DOM events.
+pub(super) fn dom_events(window_id: u32, event: &WindowEvent) -> Vec<Value> {
+    use winit::keyboard::{Key, PhysicalKey};
+    let mut records = Vec::new();
+    match event {
+        WindowEvent::PointerMoved {
+            device_id,
+            position,
+            primary,
+            source,
+            ..
+        } => records.push(json!({
+            "kind":"__hull_dom_pointermove", "window_id":window_id,
+            "x":position.x, "y":position.y,
+            "pointer_id":device_id.map(|id| id.into_raw() as u64).unwrap_or(0),
+            "primary":*primary,
+            "pointer_type":if matches!(source, PointerSource::Mouse) { "mouse" } else { "unknown" },
+        })),
+        WindowEvent::PointerButton {
+            device_id,
+            state,
+            position,
+            button,
+            ..
+        } => {
+            let button_index = match button {
+                ButtonSource::Mouse(MouseButton::Left) => 0,
+                ButtonSource::Mouse(MouseButton::Middle) => 1,
+                ButtonSource::Mouse(MouseButton::Right) => 2,
+                ButtonSource::Mouse(MouseButton::Back) => 3,
+                ButtonSource::Mouse(MouseButton::Forward) => 4,
+                _ => 0,
+            };
+            records.push(json!({
+                "kind":if *state == ElementState::Pressed { "__hull_dom_pointerdown" } else { "__hull_dom_pointerup" },
+                "window_id":window_id, "x":position.x, "y":position.y,
+                "button":button_index, "pointer_id":device_id.map(|id| id.into_raw() as u64).unwrap_or(0),
+            }));
+        }
+        WindowEvent::PointerLeft { .. } => records.push(json!({
+            "kind":"__hull_dom_pointerleave", "window_id":window_id
+        })),
+        WindowEvent::Focused(false) => records.push(json!({
+            "kind":"__hull_dom_pointerleave", "window_id":window_id
+        })),
+        WindowEvent::KeyboardInput {
+            event: key_event,
+            is_synthetic,
+            ..
+        } => {
+            let name = match &key_event.logical_key {
+                Key::Character(text) => text.to_string(),
+                Key::Named(name) => {
+                    let name = format!("{name:?}");
+                    match name.as_str() {
+                        "Space" => " ".into(),
+                        value => value.to_owned(),
+                    }
+                }
+                Key::Dead(Some(character)) => format!("Dead({character})"),
+                _ => "Unidentified".into(),
+            };
+            let code = match &key_event.physical_key {
+                PhysicalKey::Code(code) => format!("{code:?}"),
+                _ => String::new(),
+            };
+            let location = match format!("{:?}", key_event.location).as_str() {
+                "Left" => 1,
+                "Right" => 2,
+                "Numpad" => 3,
+                _ => 0,
+            };
+            records.push(json!({
+                "kind":if key_event.state == ElementState::Pressed { "__hull_dom_keydown" } else { "__hull_dom_keyup" },
+                "window_id":window_id, "key":name, "code":code,
+                "text":key_event.text.as_deref(), "repeat":key_event.repeat,
+                "is_synthetic":*is_synthetic, "location":location,
+            }));
+        }
+        WindowEvent::ModifiersChanged(modifiers) => {
+            let state = modifiers.state();
+            records.push(json!({
+                "kind":"__hull_dom_modifiers", "window_id":window_id,
+                "shift":state.shift_key(), "control":state.control_key(),
+                "alt":state.alt_key(), "meta":state.meta_key(),
+            }));
+        }
+        _ => {}
+    }
+    records
 }

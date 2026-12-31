@@ -200,6 +200,17 @@
             scrollPosition(this).top = Number.isFinite(next) && next > 0 ? next : 0;
         }},
     });
+    Object.defineProperties(Document.prototype, {
+        elementFromPoint: {configurable:true, writable:true, value:function elementFromPoint(x, y) {
+            required(arguments, 2);
+            const id = request('elementAt', Number(x), Number(y));
+            return id === null ? null : wrap(id);
+        }},
+        elementsFromPoint: {configurable:true, writable:true, value:function elementsFromPoint(x, y) {
+            const element = Document.prototype.elementFromPoint.call(this, x, y);
+            return element ? [element] : [];
+        }},
+    });
 
     const htmlNamespace = 'http://www.w3.org/1999/xhtml';
     const svgNamespace = 'http://www.w3.org/2000/svg';

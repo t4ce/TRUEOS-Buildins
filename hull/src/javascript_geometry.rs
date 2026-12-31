@@ -30,6 +30,34 @@ impl GeometryState {
             .and_then(|rects| rects.get(id).copied().flatten())
     }
 
+    pub(super) fn element_at(
+        &mut self,
+        document: &SharedDocument,
+        css_snapshot: &Option<SharedCssSnapshot>,
+        window: &Option<SharedWindowMetrics>,
+        x: f32,
+        y: f32,
+    ) -> Option<usize> {
+        if !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        self.ensure(document, css_snapshot, window);
+        let rects = self.rects.as_ref()?;
+        let document = document.borrow();
+        for id in (0..document.nodes.len()).rev() {
+            let Some([left, top, width, height]) = rects.get(id).copied().flatten() else {
+                continue;
+            };
+            if width <= 0.0 || height <= 0.0 || document.element(id).is_none() {
+                continue;
+            }
+            if x >= left && x < left + width && y >= top && y < top + height {
+                return Some(id);
+            }
+        }
+        None
+    }
+
     fn ensure(
         &mut self,
         document: &SharedDocument,

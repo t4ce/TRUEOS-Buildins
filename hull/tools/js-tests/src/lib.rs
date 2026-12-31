@@ -20,6 +20,9 @@ pub mod platform {
 pub mod event {
     pub use winit_core::event::*;
 }
+pub mod keyboard {
+    pub use winit_core::keyboard::*;
+}
 pub mod window {
     pub use winit_core::window::Window;
 }

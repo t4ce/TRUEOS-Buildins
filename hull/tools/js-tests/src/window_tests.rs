@@ -289,6 +289,93 @@ fn geometry_bridge_lays_out_live_dom_and_resize_observer_uses_target_box() {
 }
 
 #[test]
+fn winit_dom_bridge_delivers_hover_focus_keyboard_and_input_events() {
+    use crate::javascript::EnqueueResult;
+    use serde_json::json;
+    let document = rp5::parse(include_str!("fixtures/hid-events.html"));
+    let mut scripts = Scripts::default();
+    scripts.extract(&document, "https://fixture.test/input");
+    let mut runtime = Runtime::start().unwrap();
+    runtime.update_viewport(800, 600);
+    runtime.begin_page(1, "https://fixture.test/input", scripts.sources, document);
+    let started = Instant::now();
+    let frozen = loop {
+        runtime.poll();
+        if let Some(document) = runtime.take_initial_document(1) {
+            break document;
+        }
+        assert!(started.elapsed() < Duration::from_secs(2));
+        std::thread::yield_now();
+    };
+    let mut css = crate::css::Css::default();
+    css.parse_document(&frozen, "https://fixture.test/input");
+    css.freeze();
+    runtime.set_css_snapshot(css.snapshot(1));
+    let records = [
+        json!({"kind":"__hull_dom_pointermove","window_id":1,"x":50.0,"y":30.0,"pointer_id":7,"pointer_type":"mouse","primary":true}),
+        json!({"kind":"__hull_dom_pointerdown","window_id":1,"x":50.0,"y":30.0,"button":0,"pointer_id":7}),
+        json!({"kind":"__hull_dom_pointerup","window_id":1,"x":50.0,"y":30.0,"button":0,"pointer_id":7}),
+        json!({"kind":"__hull_dom_keydown","window_id":1,"key":"k","code":"KeyK","text":"k","repeat":false}),
+        json!({"kind":"__hull_dom_keyup","window_id":1,"key":"k","code":"KeyK","text":null,"repeat":false}),
+        json!({"kind":"__hull_dom_pointermove","window_id":1,"x":50.0,"y":140.0,"pointer_id":7,"pointer_type":"mouse","primary":true}),
+        json!({"kind":"__hull_dom_pointerdown","window_id":1,"x":50.0,"y":140.0,"button":0,"pointer_id":7}),
+        json!({"kind":"__hull_dom_pointerup","window_id":1,"x":50.0,"y":140.0,"button":0,"pointer_id":7}),
+        json!({"kind":"__hull_dom_keydown","window_id":1,"key":"q","code":"KeyQ","text":"q","repeat":false}),
+        json!({"kind":"__hull_dom_keyup","window_id":1,"key":"q","code":"KeyQ","text":null,"repeat":false}),
+    ];
+    for record in &records {
+        assert!(matches!(runtime.enqueue_input(1, record.clone()), EnqueueResult::Accepted));
+    }
+    let started = Instant::now();
+    let mut delivered = 0;
+    while started.elapsed() < Duration::from_secs(2) && delivered < records.len() {
+        for report in runtime.poll() {
+            if let Report::Input { result, .. } = report {
+                assert!(result.is_ok(), "{result:?}");
+                delivered += 1;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(delivered, records.len());
+    runtime
+        .execute_pasted(
+            r#"
+            const card = document.getElementById('card'), field = document.getElementById('field');
+            const required = [
+                'card:pointerover!', 'card:pointerenter!', 'card:pointermove!',
+                'card:pointerdown!', 'card:focus!', 'card:focusin!', 'card:pointerup!',
+                'card:click!', 'card:keydown:k!', 'card:keyup:k!', 'card:pointerleave!',
+                'field:pointerover!', 'field:pointerenter!', 'field:pointerdown!',
+                'field:focus!', 'field:focusin!', 'field:keydown:q!', 'field:input:q!',
+                'field:keyup:q!',
+            ];
+            for (const event of required) if (!events.includes(event)) throw Error('missing ' + event + ' in ' + events);
+            if (document.activeElement !== field) throw Error('activeElement');
+            if (field.value !== 'q') throw Error('value ' + field.value);
+            if (document.elementFromPoint(50, 140) !== field) throw Error('elementFromPoint');
+            "#
+            .into(),
+        )
+        .unwrap();
+    let started = Instant::now();
+    let mut checked = false;
+    while started.elapsed() < Duration::from_secs(1) {
+        for report in runtime.poll() {
+            if let Report::Pasted { result, .. } = report {
+                assert!(result.is_ok(), "{result:?}");
+                checked = true;
+            }
+        }
+        if checked {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(checked, "input check did not run");
+}
+
+#[test]
 fn actor_uses_native_viewport_updates_without_redraw_and_resets_globals_on_navigation() {
     let mut runtime = Runtime::start().unwrap();
     let initial = content_metrics(1280, 752);

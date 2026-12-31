@@ -267,12 +267,14 @@ function dispatchEventAt(target,event,trusted) {
         state.current=null;state.phase=0;state.dispatching=false;state.stopped=false;state.immediate=false;state.path=[];
     }
 }
+function dispatchTrusted(target,event) { return dispatchEventAt(target, event, true); }
 for(const [name,value] of Object.entries({NONE:0,CAPTURING_PHASE:1,AT_TARGET:2,BUBBLING_PHASE:3})) {
     Object.defineProperty(Event,name,{value,enumerable:true});
     Object.defineProperty(Event.prototype,name,{value,enumerable:true});
 }
 function dispatchDomRecord(record) {
     if(receiveMedia(record))return true;
+    if(typeof dispatchDomInputRecord==='function' && dispatchDomInputRecord(record))return true;
     if(record.kind==='__hull_viewport') {
         applyWindowEnvironment(record);
         return true;

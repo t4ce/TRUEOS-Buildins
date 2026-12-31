@@ -1,9 +1,12 @@
-use crate::javascript_input::{from_batch, supplemental};
+use crate::javascript_input::{dom_events, from_batch, supplemental};
 use serde_json::json;
 use winit_core::event::{
-    DeviceId, Ime, Modifiers, MouseScrollDelta, PointerSource, TouchPhase, WindowEvent,
+    ButtonSource, DeviceId, ElementState, Ime, KeyEvent, Modifiers, MouseButton,
+    MouseScrollDelta, PointerSource, TouchPhase, WindowEvent,
 };
-use winit_core::keyboard::{ModifiersKeys, ModifiersState};
+use winit_core::keyboard::{
+    Key, KeyCode, KeyLocation, ModifiersKeys, ModifiersState, PhysicalKey,
+};
 use winit_trueos::{
     InputBatch, InputEvent, KeyboardOutputEvent, PanEvent, PointerEvent, device_source,
 };
@@ -287,4 +290,63 @@ fn named_key_nul_marker_is_not_committed_text() {
     assert!(values[0]["text"].is_null());
     assert_eq!(values[0]["utf8_valid"], true);
     assert_eq!(values[0]["raw"]["utf8"], serde_json::json!([0, 0, 0, 0]));
+}
+
+#[test]
+fn winit_hid_translates_to_dom_input_records() {
+    let position = dpi::PhysicalPosition::new(12.5, 34.0);
+    let moved = WindowEvent::PointerMoved {
+        device_id: None,
+        position,
+        primary: true,
+        source: PointerSource::Mouse,
+    };
+    let records = dom_events(77, &moved);
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["kind"], "__hull_dom_pointermove");
+    assert_eq!(records[0]["x"], 12.5);
+    assert_eq!(records[0]["y"], 34.0);
+    assert_eq!(records[0]["window_id"], 77);
+    assert_eq!(records[0]["pointer_type"], "mouse");
+
+    let pressed = WindowEvent::PointerButton {
+        device_id: None,
+        state: ElementState::Pressed,
+        position,
+        primary: true,
+        button: ButtonSource::Mouse(MouseButton::Left),
+        is_macos_activation_click: false,
+    };
+    let records = dom_events(77, &pressed);
+    assert_eq!(records[0]["kind"], "__hull_dom_pointerdown");
+    assert_eq!(records[0]["button"], 0);
+
+    let keyboard = WindowEvent::KeyboardInput {
+        device_id: None,
+        event: KeyEvent {
+            physical_key: PhysicalKey::Code(KeyCode::KeyQ),
+            logical_key: Key::Character("q".into()),
+            text: Some("q".into()),
+            location: KeyLocation::Standard,
+            state: ElementState::Pressed,
+            repeat: false,
+            text_with_all_modifiers: None,
+            key_without_modifiers: Key::Character("q".into()),
+        },
+        is_synthetic: false,
+    };
+    let records = dom_events(77, &keyboard);
+    assert_eq!(records[0]["kind"], "__hull_dom_keydown");
+    assert_eq!(records[0]["key"], "q");
+    assert_eq!(records[0]["text"], "q");
+    assert_eq!(records[0]["window_id"], 77);
+
+    let modifiers = WindowEvent::ModifiersChanged(Modifiers::new(
+        ModifiersState::SHIFT | ModifiersState::CONTROL,
+        ModifiersKeys::empty(),
+    ));
+    let records = dom_events(77, &modifiers);
+    assert_eq!(records[0]["kind"], "__hull_dom_modifiers");
+    assert_eq!(records[0]["shift"], true);
+    assert_eq!(records[0]["control"], true);
 }

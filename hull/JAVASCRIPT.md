@@ -62,6 +62,10 @@ Native button hover and scrolling continue to operate on the rendered snapshot.
 Link `:hover` text colors are evaluated during layout and selected from the
 UI4 cursor hit target when the retained scene is rebuilt, without reflow or
 JavaScript. Other hover properties and dynamic pseudo-classes are not admitted.
+MathML is not laid out as math: `math`, `annotation` and `annotation-xml`
+subtrees are hidden from Taffy, while Wikipedia
+`mwe-math-fallback-image-inline`/`-display` images are kept visible and inline
+so pre-rendered formula fallbacks can be used.
 
 Guest calls are serialized within the native lane while the UI remains free
 to process input and render. Navigation replaces the lane-owned realm before
@@ -410,10 +414,20 @@ messages → native JSON parsing/function call → callbacks in the Tokio task.
 JSON payloads are never interpolated as JavaScript source. The receiver is pinned
 as a native JS value and its temporary global name is removed.
 
-The native input endpoint is `hullInput`. It does not dispatch DOM events or
-perform hit testing. Callbacks may change JavaScript state and the live document
-within the remaining budget, but have no scene commands, layout, painting or SVG
-access and do not invalidate the rendered snapshot.
+The native input endpoint is `hullInput`. The raw endpoint itself does not
+dispatch DOM events or perform hit testing. Callbacks may change JavaScript state
+and the live document within the remaining budget, but have no scene commands,
+layout, painting or SVG access and do not invalidate the rendered snapshot.
+
+A separate Winit DOM bridge forwards translated pointer, button, keyboard and
+modifier records to the same actor. It uses the actor's Taffy geometry for
+`elementFromPoint`, hover enter/leave, and hit testing, and dispatches trusted
+`PointerEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent` and basic `InputEvent`
+events through the existing EventTarget. Pointer clicks update
+`document.activeElement`/`focus`/`blur`; Tab moves focus; focused text inputs
+accept basic printable-key input and Backspace/Delete. IME composition and
+selection-aware editing remain separate work. Raw `hullInput` subscribers still
+receive the immutable native records on the original path.
 
 After explicit execution, script code can subscribe with:
 
@@ -443,12 +457,12 @@ markers are not reported as committed text. Keyboard combo IDs are not invented.
 The native frame and the content viewport are the same rectangle. Raw input and
 HTML layout therefore use the same UI4 frame coordinates.
 
-Native pointer/keyboard/pan copies are authoritative. Standard translated key,
-pointer and wheel callbacks are not forwarded a second time. Focus, resize, IME
-and modifier changes form supplemental messages; captured raw records are drained
-before them so state notifications cannot overtake their source records. Native
-queue order is the backend's delivery order, not a global hardware chronology.
-Draining copies does not consume or change Hull's existing Winit UI callbacks.
+Native pointer/keyboard/pan copies remain authoritative for `hullInput`; the
+Winit DOM bridge is a parallel translated path. Focus, resize, IME and modifier
+changes form supplemental messages; captured raw records are drained before them
+so state notifications cannot overtake their source records. Native queue order
+is the backend's delivery order, not a global hardware chronology. Draining copies
+does not consume or change Hull's existing Winit UI callbacks.
 
 The bridge admits 256 messages, at most 16 KiB serialized each, and dispatches at
 most 32 per task turn under a cooperative time allowance. During page initialization

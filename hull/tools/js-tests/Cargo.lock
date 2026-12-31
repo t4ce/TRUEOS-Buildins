@@ -272,6 +272,7 @@ name = "hull-js-tests"
 version = "0.1.0"
 dependencies = [
  "cssparser",
+ "dpi",
  "hashbrown",
  "hull-quickjs",
  "infer",

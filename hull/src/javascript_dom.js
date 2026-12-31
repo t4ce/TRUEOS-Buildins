@@ -405,6 +405,7 @@
         return node;
     }
     /* HULL_DOM_COMPAT */
+    /* HULL_DOM_INPUT */
     for (const Constructor of [EventTarget, Event, CustomEvent, UIEvent, MouseEvent, PointerEvent, KeyboardEvent, FocusEvent, InputEvent, WheelEvent, DragEvent, ClipboardEvent, Node, CharacterData, Text, Comment, Element, HTMLElement, HTMLMediaElement, HTMLVideoElement, HTMLLinkElement, HTMLScriptElement, HTMLTemplateElement, DocumentFragment, Document, DOMImplementation, NodeList, HTMLCollection, DOMException]) {
         Object.defineProperty(Constructor.prototype, Symbol.toStringTag, {value:Constructor.name, configurable:true});
         Object.defineProperty(globalThis, Constructor.name, {value:Constructor, writable:true, configurable:true});

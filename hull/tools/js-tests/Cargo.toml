@@ -18,6 +18,7 @@ hashbrown = { version = "0.17", default-features = false, features = ["default-h
 lightningcss = { version = "=1.0.0-alpha.72", default-features = false, features = ["into_owned", "substitute_variables", "trueos-native"] }
 parcel_selectors = "0.28.3"
 cssparser = "0.37"
+dpi = { path = "../../../vendor/winit/dpi", default-features = false, features = ["std"] }
 winit-trueos = { path = "../../../vendor/winit/winit-trueos", features = ["trueos-native"] }
 winit-core = { path = "../../../vendor/winit/winit-core", features = ["trueos-native"] }
 tokio = { path = "../../../vendor/tokio-1.54.1", default-features = false, features = ["rt", "sync", "time"] }
