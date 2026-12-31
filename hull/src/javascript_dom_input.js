@@ -7,6 +7,7 @@
     let pressedElement = null;
     let pressedButton = 0;
     let pointerButtons = 0;
+    let lastPointer = {x:0, y:0};
 
     function domTag(element) {
         if (!element || state(element).type !== 1) return '';
@@ -174,6 +175,7 @@
         return id === null ? null : wrap(id);
     }
     function updateHover(record) {
+        lastPointer = {x:+record.x || 0, y:+record.y || 0};
         const next = elementAt(record);
         if (next === hoveredElement) {
             dispatchPointer(next, 'pointermove', record);
@@ -313,6 +315,20 @@
         if (text && !domModifiers.control && !domModifiers.meta && !domModifiers.alt) { insertText(editable, text); return; }
         if (event.key === 'Backspace' || event.key === 'Delete') deleteText(editable, event.key === 'Backspace');
     }
+    function wheelEvent(record) {
+        const target = hoveredElement || elementAt(lastPointer) || globalThis.document.body;
+        if (!target) return;
+        const event = new WheelEvent('wheel', {
+            bubbles:true, cancelable:true,
+            clientX:lastPointer.x, clientY:lastPointer.y,
+            screenX:lastPointer.x, screenY:lastPointer.y,
+            deltaX:+record.delta_x || 0, deltaY:+record.delta_y || 0,
+            deltaZ:0, deltaMode:record.delta_mode | 0,
+            ctrlKey:domModifiers.control, shiftKey:domModifiers.shift,
+            altKey:domModifiers.alt, metaKey:domModifiers.meta,
+        });
+        dispatchTrusted(target, event);
+    }
     function dispatchDomInputRecord(record) {
         if (!record || typeof record.kind !== 'string' || !record.kind.startsWith('__hull_dom_')) return false;
         switch (record.kind) {
@@ -336,6 +352,7 @@
                 break;
             case '__hull_dom_keydown': keyboardEvent(record, true); break;
             case '__hull_dom_keyup': keyboardEvent(record, false); break;
+            case '__hull_dom_wheel': wheelEvent(record); break;
             case '__hull_dom_modifiers':
                 domModifiers = {shift:!!record.shift, control:!!record.control, alt:!!record.alt, meta:!!record.meta};
                 break;

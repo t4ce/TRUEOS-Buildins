@@ -6,7 +6,9 @@
 //! physical monitor distances or connect JavaScript to layout or painting.
 use alloc::{format, string::{String, ToString}, vec::Vec, borrow::ToOwned};
 use serde_json::{Value, json};
-use winit::event::{ButtonSource, ElementState, Ime, MouseButton, PointerSource, WindowEvent};
+use winit::event::{
+    ButtonSource, ElementState, Ime, MouseButton, MouseScrollDelta, PointerSource, WindowEvent,
+};
 use winit::platform::trueos::{InputBatch, InputEvent, WindowExtTrueOS};
 use winit::window::Window;
 
@@ -272,6 +274,18 @@ pub(super) fn dom_events(window_id: u32, event: &WindowEvent) -> Vec<Value> {
                 "kind":"__hull_dom_modifiers", "window_id":window_id,
                 "shift":state.shift_key(), "control":state.control_key(),
                 "alt":state.alt_key(), "meta":state.meta_key(),
+            }));
+        }
+        WindowEvent::MouseWheel { delta, .. } => {
+            let (delta_x, delta_y, delta_mode) = match delta {
+                MouseScrollDelta::LineDelta(x, y) => (-f64::from(*x), -f64::from(*y), 1),
+                MouseScrollDelta::PixelDelta(position) => (-position.x, -position.y, 0),
+                _ => (0.0, 0.0, 0),
+            };
+            records.push(json!({
+                "kind":"__hull_dom_wheel", "window_id":window_id,
+                "delta_x":delta_x, "delta_y":delta_y, "delta_mode":delta_mode,
+                "ctrl":false, "shift":false, "alt":false, "meta":false,
             }));
         }
         _ => {}

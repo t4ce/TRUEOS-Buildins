@@ -105,10 +105,12 @@ per-call 125 ms interrupts. The per-call allowance does not extend the initial
 render window or authorize later DOM changes to publish a new frame.
 JavaScript sources and CSS sheets are capped at 4 MiB each; their aggregate
 production budgets are 8 MiB each. Capture and replay use the same per-file cap.
-DOM wrappers support EventTarget and document DOMContentLoaded runs, with its
-Promise jobs, before the first snapshot. There is no automatic window load event
-or HTML on* handler binding. Native keyboard/pointer records remain on hullInput;
-Winit window resize/focus/blur records additionally reach window DOM listeners.
+CSS links are collected before document scripts so initial geometry queries see
+the authored layout. DOM wrappers support EventTarget and document
+DOMContentLoaded runs, with its Promise jobs, before the first snapshot. There is
+no automatic window load event or HTML on* handler binding. Native
+keyboard/pointer records remain on hullInput; Winit pointer, keyboard, focus,
+resize and wheel records also reach the translated DOM bridge.
 Resource-enabled initial pages exclude bounded resource waiting from the 250 ms
 elapsed window (downloads/preparation up to 5 s, 5.25 s overall initial cap). The child
 process additionally has a 30 s host

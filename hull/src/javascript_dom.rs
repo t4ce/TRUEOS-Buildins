@@ -469,6 +469,15 @@ impl Gateway {
             .filter(|&id| id < self.document.borrow().nodes.len())
             .ok_or_else(|| failure("TypeError", "Invalid node handle"))?;
         if operation == "children" { return Ok(json!(self.document.borrow().nodes[id].children)); }
+        if operation == "elementChildren" {
+            let document = self.document.borrow();
+            return Ok(json!(document.nodes[id]
+                .children
+                .iter()
+                .copied()
+                .filter(|&child| document.element(child).is_some())
+                .collect::<Vec<_>>()));
+        }
         if operation == "innerHTML" {
             if args.len() > 2 { html::set(self,id,input(args,2)?)?; return Ok(Value::Null); }
             return html::get(&self.document.borrow(),id).map(|s|json!(s));

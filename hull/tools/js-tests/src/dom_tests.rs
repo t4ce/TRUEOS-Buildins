@@ -143,6 +143,22 @@ fn class_list_and_namespaced_elements_cover_monaco_style_dom_basics() {
         if (rect.parentNode !== svg || rect.namespaceURI !== svg.namespaceURI) throw Error('svg tree');
         let namespace = false; try { document.createElementNS('urn:other', 'x'); } catch (error) { namespace = error.name === 'NotSupportedError'; }
         if (!namespace) throw Error('unknown namespace');
+        const textarea = document.createElement('textarea');
+        textarea.hidden = true;
+        if (!textarea.hidden || !textarea.hasAttribute('hidden') || textarea.getAttribute('hidden') !== '') throw Error('hidden true reflection');
+        textarea.hidden = false;
+        if (textarea.hidden || textarea.hasAttribute('hidden')) throw Error('hidden false reflection');
+        const button = document.createElement('button');
+        button.disabled = true;
+        if (!button.disabled || !button.hasAttribute('disabled')) throw Error('disabled reflection');
+        button.readOnly = true;
+        if (!button.readOnly || !button.hasAttribute('readonly')) throw Error('readOnly reflection');
+        const parent = document.createElement('div'), first = document.createElement('span'), text = document.createTextNode('x'), second = document.createElement('b');
+        parent.append(first, text, second);
+        if (parent.children !== parent.children || parent.children.length !== 2 || parent.children[0] !== first || parent.children[1] !== second || parent.childElementCount !== 2) throw Error('element children');
+        if (parent.firstElementChild !== first || parent.lastElementChild !== second || first.nextElementSibling !== second || second.previousElementSibling !== first) throw Error('element sibling navigation');
+        parent.appendChild(document.createElement('i'));
+        if (parent.children.length !== 3) throw Error('live element children');
         "#,
     );
 }

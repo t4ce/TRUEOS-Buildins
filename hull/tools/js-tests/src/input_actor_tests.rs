@@ -296,10 +296,10 @@ fn once_and_removed_listeners_observe_only_the_requested_events() {
 }
 
 #[test]
-fn input_api_does_not_connect_to_dom_or_rendering() {
+fn input_api_stays_independent_of_guest_dom() {
     let mut runtime = active(
         401,
-        "for(const name of ['window','document','EventTarget','HTMLElement','fetch','requestAnimationFrame'])if(typeof globalThis[name]!=='undefined')throw Error('DOM or rendering API exposed: '+name);if(!Object.isFrozen(hullInput))throw Error('mutable input API');hullInput.addEventListener('focus',()=>{if(typeof document!=='undefined')throw Error('input created DOM');});",
+        "for(const name of ['window','document','EventTarget','HTMLElement','fetch'])if(typeof globalThis[name]!=='undefined')throw Error('DOM or network API exposed: '+name);if(!Object.isFrozen(hullInput))throw Error('mutable input API');hullInput.addEventListener('focus',()=>{if(typeof document!=='undefined')throw Error('input created DOM');});",
     );
     assert!(matches!(
         runtime.enqueue_input(401, input("focus")),

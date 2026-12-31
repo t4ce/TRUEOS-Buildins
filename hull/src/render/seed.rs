@@ -1,5 +1,5 @@
 //! One static O1UI5 V2 scene built from the browser layout's paint inputs.
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 #[cfg(target_os = "trueos")]
 use num_traits::Float;
 
@@ -27,6 +27,16 @@ pub(crate) struct StaticScene {
     pub(crate) dropped: usize,
 }
 
+pub(crate) struct DropdownOverlay<'a> {
+    pub panel: [f32; 4],
+    pub labels: &'a [String],
+    pub selected: usize,
+    pub hovered: Option<usize>,
+    pub font_size: f32,
+    pub row_height: f32,
+    pub offset: [f32; 2],
+}
+
 pub(crate) fn from_layout(
     layout: &Export,
     viewport: &Viewport,
@@ -34,6 +44,7 @@ pub(crate) fn from_layout(
     images: &[SceneImage],
     tooltip: Option<&HoverTooltip>,
     hovered_link: Option<rp5::NodeId>,
+    dropdown: Option<&DropdownOverlay<'_>>,
 ) -> StaticScene {
     let mut scene = StaticScene::default();
     scene
@@ -169,6 +180,9 @@ pub(crate) fn from_layout(
     if let Some(tooltip) = tooltip {
         append_tooltip(&mut scene, viewport, atlas, tooltip);
     }
+    if let Some(dropdown) = dropdown {
+        append_dropdown(&mut scene, viewport, atlas, dropdown);
+    }
 
     scene
 }
@@ -257,6 +271,89 @@ fn append_tooltip(
             }
             let mut shingle = Shingle::textured(
                 x + PAD_X + 1.0 + advance * index as f32,
+                frame_height - (baseline - height * 9.0 / 11.0) - height,
+                0.0,
+                advance,
+                height,
+                region,
+                SHINGLE_KIND_ATLAS_PREMUL_BILINEAR,
+                NO_PARENT,
+            );
+            shingle.color = rgba(color[0], color[1], color[2], color[3]);
+            scene.shingles.push(shingle);
+        }
+    }
+}
+
+fn append_dropdown(
+    scene: &mut StaticScene,
+    viewport: &Viewport,
+    atlas: Option<&RenderAtlas>,
+    dropdown: &DropdownOverlay<'_>,
+) {
+    let Some(atlas) = atlas else {
+        return;
+    };
+    let [panel_x, panel_y, panel_width, panel_height] = dropdown.panel;
+    let x = panel_x + dropdown.offset[0];
+    let y = panel_y + dropdown.offset[1];
+    let (_, frame_height) = viewport.frame_extent();
+    let frame_height = frame_height as f32;
+    let pad = 6.0_f32;
+    let row_height = dropdown.row_height.max(dropdown.font_size + 4.0);
+
+    push(
+        scene,
+        [x + 2.0, y + 3.0, panel_width, panel_height],
+        [0, 0, 0, 100],
+        frame_height,
+    );
+    push(
+        scene,
+        [x - 1.0, y - 1.0, panel_width + 2.0, panel_height + 2.0],
+        [90, 90, 96, 240],
+        frame_height,
+    );
+    push(
+        scene,
+        [x, y, panel_width, panel_height],
+        [23, 28, 37, 252],
+        frame_height,
+    );
+
+    for (index, label) in dropdown.labels.iter().enumerate() {
+        let row_y = y + pad + index as f32 * row_height;
+        if index == dropdown.selected || Some(index) == dropdown.hovered {
+            let color = if index == dropdown.selected {
+                [37, 78, 113, 230]
+            } else {
+                [48, 59, 76, 230]
+            };
+            push(
+                scene,
+                [x + 2.0, row_y, panel_width - 4.0, row_height - 2.0],
+                color,
+                frame_height,
+            );
+        }
+        let baseline = row_y + (row_height - dropdown.font_size) / 2.0 + dropdown.font_size * 0.8;
+        let columns = label.chars().count().max(1) as f32;
+        let advance = estimate_text_width(label, dropdown.font_size) / columns;
+        let color = [232, 237, 244, 255];
+        for (column, character) in label.chars().enumerate() {
+            if character.is_whitespace() {
+                continue;
+            }
+            let Some((height, region)) = atlas.glyph(dropdown.font_size, character) else {
+                continue;
+            };
+            let height = height as f32;
+            if scene.shingles.len() == CAPACITY {
+                scene.dropped += 1;
+                continue;
+            }
+            let mut shingle = Shingle::textured(
+                x + pad + advance * column as f32,
                 frame_height - (baseline - height * 9.0 / 11.0) - height,
                 0.0,
                 advance,

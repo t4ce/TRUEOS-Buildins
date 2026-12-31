@@ -27,7 +27,8 @@ canonical high-half heap pointers; a native pointer round-trip regression checks
 this without dereferencing synthetic addresses.
 
 After rp5 completes an HTML parse, Hull admits its collected inline JavaScript
-for a finite initialization pass. External script references use the bounded
+after the page's blocking stylesheets have supplied their layout view. External
+script references use the bounded
 host resource loader; there is no guest fetch or filesystem API. Navigation drops the context,
 document wrappers, Promise jobs, listeners, queued input and queued pastes.
 Closing Hull signals cooperative shutdown without waiting on the UI thread. The lower-level `replace_page` path remains inert
@@ -54,7 +55,8 @@ before the next source (at most sixteen jobs per batch). There are two bounds:
   budget. Capturing the SVG does not discard the actor or its live DOM.
 
 When admitted work finishes or a bound is reached, Hull clones the current
-document once for layout. CSS extraction runs on that frozen clone, so admitted
+document once for layout. CSS is collected again from that frozen clone, so
+stylesheet links inserted by page code and admitted
 text, attribute and authored style changes participate in the first frame and
 saved layout SVG. Later mutations affect the live script-visible document only:
 they do not request layout, redraw, update native hit boxes or rewrite the SVG.
@@ -70,6 +72,10 @@ Single-line `<select>` controls are atomic Taffy leaves: their `<option>` and
 `<optgroup>` descendants stay out of the layout tree, while the selected or
 first option label and a small chevron are painted in one box. Multiple-select
 and `size > 1` listboxes retain the ordinary descendant layout.
+CSS `overflow: hidden|clip|scroll|auto` establishes the corresponding Taffy
+scroll-container behavior and clips descendant paint. Clipped content does not
+inflate Hull's outer document scroll extent; this keeps editor and panel guards
+inside their intended viewport boxes.
 Paint-only CSS animations cover opacity, `translateX`, `translateY`/`translate`,
 and inset `clip-path`; they do not reflow the page. Scale and size transitions
 are not yet implemented.
@@ -116,11 +122,13 @@ constitute full web-platform conformance.
 - `document.getElementById`, `querySelector`, `querySelectorAll`,
   `documentElement`, `head`, and `body`.
 - Element queries, `getAttribute`, `hasAttribute`, `setAttribute`,
-  `removeAttribute`, reflected HTML `id`/`className`, `tagName`, `localName`, and
-  `namespaceURI`. Authored CSS is accessible through the ordinary `style`
+  `removeAttribute`, reflected HTML `id`/`className`/`hidden`/`disabled`/
+  `readOnly`, `tagName`, `localName`, and `namespaceURI`. Authored CSS is
+  accessible through the ordinary `style`
   attribute, not a fabricated computed style API.
 - Node `textContent`, `nodeValue`, `nodeName`, `nodeType`, parent/child/sibling
-  navigation, `ownerDocument`, and `isConnected`.
+  navigation, element-only `children`/sibling navigation, `ownerDocument`, and
+  `isConnected`.
 - Static `NodeList` results with indexed access, `item`, iteration and `forEach`.
 - Document/Element `getElementsByTagName`, with live `HTMLCollection` results,
   wildcard matching, indexed access, `item`, `namedItem` and iteration. These
@@ -210,7 +218,8 @@ classes are JavaScript constructors over the existing Event target; trusted
 input translation remains a separate bridge. `getBoundingClientRect` and element
 dimensions read an actor-local Taffy layout built from the frozen CSS snapshot
 and the current live inline styles. `scrollTop`/`scrollLeft` retain page-managed
-state; overflow scroll extents and `getComputedStyle` are not yet bridged.
+state, while overflow clips contribute to paint and document extent;
+`getComputedStyle` is not yet bridged.
 
 Native jQuery accepts `$(function ($) { ... })` and `$(document).ready(fn)`.
 Callbacks use the existing DOM-ready signal, run asynchronously in Promise jobs,
@@ -369,19 +378,15 @@ getPropertyValue/getPropertyPriority/setProperty/removeProperty and
 length/item/iteration use the existing Lightning CSS parser and real rp5 style
 attribute. Reads are inline declarations, not computed layout or computed style.
 
-The first valid script write to a CSS field on an element commits for that
-navigation. Later assignments/removals of that field are silent no-ops; each
-element has independent locks. Existing HTML declarations remain editable until
-the first script write. Invalid values/priorities do not latch a field.
-Shorthands lock their longhands; a shorthand touching any locked longhand is
-ignored in full. cssText, style attribute changes and jQuery attribute writes
-preserve frozen fields while admitting new ones. Custom property names retain
-their case and use setProperty/getPropertyValue. all is conservatively blocked
-after any field is frozen and, when admitted first, locks subsequent CSS writes.
-These write-once semantics deliberately restrict ordinary mutable CSSOM behavior.
+Each valid script write replaces the previous value of that CSS field for the
+live document. Invalid values and priorities leave the prior declaration in
+place. Shorthands update their longhands normally; `cssText`, style attribute
+changes and jQuery attribute writes replace the declarations they name. Custom
+property names retain their case and use setProperty/getPropertyValue.
 
-Fields share the existing DOM byte quotas, plus a 4,096-field lock allowance
-per navigation and 256 declarations per inline block. Navigation resets locks;
+Fields share the existing DOM byte quotas, plus a 4,096-distinct-field allowance
+per navigation and 256 declarations per inline block. Navigation resets that
+accounting;
 clones are separate nodes. Accepted changes before the initial snapshot reach
 layout/SVG. Later live changes do not trigger another layout or rewrite the SVG.
 
@@ -426,10 +431,10 @@ dispatch DOM events or perform hit testing. Callbacks may change JavaScript stat
 and the live document within the remaining budget, but have no scene commands,
 layout, painting or SVG access and do not invalidate the rendered snapshot.
 
-A separate Winit DOM bridge forwards translated pointer, button, keyboard and
-modifier records to the same actor. It uses the actor's Taffy geometry for
+A separate Winit DOM bridge forwards translated pointer, button, keyboard,
+modifier and wheel records to the same actor. It uses the actor's Taffy geometry for
 `elementFromPoint`, hover enter/leave, and hit testing, and dispatches trusted
-`PointerEvent`, `MouseEvent`, `KeyboardEvent`, `FocusEvent` and basic `InputEvent`
+`PointerEvent`, `MouseEvent`, `WheelEvent`, `KeyboardEvent`, `FocusEvent` and basic `InputEvent`
 events through the existing EventTarget. Pointer clicks update
 `document.activeElement`/`focus`/`blur`; Tab moves focus; focused text inputs
 accept basic printable-key input and Backspace/Delete. IME composition and

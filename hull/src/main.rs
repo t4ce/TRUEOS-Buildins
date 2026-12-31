@@ -76,6 +76,7 @@ struct Hull {
     pointer: Option<(f64, f64)>,
     tooltip: Option<links::HoverTooltip>,
     hovered_link: Option<rp5::NodeId>,
+    provider: Option<ProviderMenu>,
     layout_export: Option<layout::Export>,
     viewport: viewport::Viewport,
     shift_scroll: bool,
@@ -83,6 +84,10 @@ struct Hull {
     ide_preview: Option<ide_preview::Watch>,
     html: Option<Vec<u8>>,
     document: Option<rp5::Document>,
+    /// Parsed HTML waiting for its blocking stylesheets before scripts begin.
+    /// This mirrors the browser ordering that lets an early DOM measurement see
+    /// the page's authored CSS rather than a zero-sized unstyled tree.
+    initial_document: Option<rp5::Document>,
     css: css::Css,
     scripts: scripts::Scripts,
     javascript: Option<javascript::Runtime>,
@@ -108,6 +113,37 @@ struct Hull {
 struct QueuedNavigation {
     url: String,
     new_shell: bool,
+}
+
+struct ProviderMenu {
+    select: layout::SelectBox,
+    open: bool,
+    opened_at: Option<crate::execution::Instant>,
+    panel: Option<[f32; 4]>,
+    row_height: f32,
+    hovered: Option<usize>,
+    open_below: bool,
+}
+
+impl ProviderMenu {
+    fn new(select: layout::SelectBox) -> Self {
+        let row_height = (select.font_size * 1.6).max(30.0);
+        Self {
+            select,
+            open: false,
+            opened_at: None,
+            panel: None,
+            row_height,
+            hovered: None,
+            open_below: true,
+        }
+    }
+
+    fn progress(&self) -> f32 {
+        self.opened_at
+            .map(|opened| (opened.elapsed().as_millis() as f32 / 160.0).clamp(0.0, 1.0))
+            .unwrap_or(1.0)
+    }
 }
 
 struct DownloadSubmission {
@@ -150,6 +186,196 @@ impl Hull {
             if let Some(window) = &self.window {
                 window.request_redraw();
             }
+        }
+    }
+
+    fn refresh_provider_from_layout(&mut self, layout: &layout::Export) {
+        self.provider = layout
+            .select_boxes
+            .iter()
+            .find(|select| {
+                select.labels.iter().any(|label| label == "Google")
+                    && select.labels.iter().any(|label| label == "OpenAI")
+            })
+            .cloned()
+            .map(ProviderMenu::new);
+    }
+
+    fn mark_provider_dirty(&mut self) {
+        self.scene_dirty = true;
+        self.frame_dirty = true;
+        self.redraw_reason = "provider";
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    fn provider_panel_rect(&self) -> Option<([f32; 4], bool)> {
+        let provider = self.provider.as_ref()?;
+        let [left, top, width, height] = self.viewport.clip_rect(provider.select.rect)?;
+        let [origin_x, origin_y, viewport_width, viewport_height] = self.viewport.content_rect();
+        let (origin_x, origin_y) = (origin_x as f32, origin_y as f32);
+        let max_text = provider
+            .select
+            .labels
+            .iter()
+            .map(|label| layout::estimate_text_width(label, provider.select.font_size))
+            .fold(0.0_f32, f32::max);
+        let panel_width = width.max(max_text + 12.0 + 18.0);
+        let panel_height = provider.select.labels.len() as f32 * provider.row_height + 12.0;
+        let x = left.clamp(
+            origin_x + 4.0,
+            (origin_x + viewport_width as f32 - panel_width - 4.0).max(origin_x + 4.0),
+        );
+        let below = top + height + 4.0;
+        let max_y = origin_y + viewport_height as f32 - panel_height - 4.0;
+        let (y, open_below) = if below <= max_y {
+            (below, true)
+        } else {
+            ((top - panel_height - 4.0).max(origin_y + 4.0), false)
+        };
+        Some(([x, y, panel_width, panel_height], open_below))
+    }
+
+    fn open_provider(&mut self) -> bool {
+        let Some((panel, open_below)) = self.provider_panel_rect() else {
+            return false;
+        };
+        let Some(provider) = &mut self.provider else {
+            return false;
+        };
+        provider.open = true;
+        provider.opened_at = Some(crate::execution::Instant::now());
+        provider.panel = Some(panel);
+        provider.open_below = open_below;
+        provider.hovered = None;
+        self.mark_provider_dirty();
+        true
+    }
+
+    fn close_provider(&mut self) {
+        if let Some(provider) = &mut self.provider {
+            provider.open = false;
+            provider.opened_at = None;
+            provider.panel = None;
+            provider.hovered = None;
+        }
+    }
+
+    fn provider_animating(&self) -> bool {
+        self.provider
+            .as_ref()
+            .is_some_and(|provider| provider.open && provider.progress() < 1.0)
+    }
+
+    fn dropdown_overlay(&self) -> Option<render::DropdownOverlay<'_>> {
+        let provider = self.provider.as_ref()?;
+        if !provider.open {
+            return None;
+        }
+        let panel = provider.panel?;
+        let travel = (1.0 - provider.progress()) * 10.0;
+        let offset_y = if provider.open_below { -travel } else { travel };
+        Some(render::DropdownOverlay {
+            panel,
+            labels: &provider.select.labels,
+            selected: provider.select.selected,
+            hovered: provider.hovered,
+            font_size: provider.select.font_size,
+            row_height: provider.row_height,
+            offset: [0.0, offset_y],
+        })
+    }
+
+    fn refresh_provider_hover(&mut self) {
+        let next = self.provider.as_ref().and_then(|provider| {
+            if !provider.open {
+                return None;
+            }
+            let panel = provider.panel?;
+            let (x, y) = self.pointer?;
+            let (x, y) = (x as f32, y as f32);
+            if x < panel[0] || x >= panel[0] + panel[2] || y < panel[1] + 6.0
+                || y >= panel[1] + panel[3] - 6.0
+            {
+                return None;
+            }
+            let row = ((y - panel[1] - 6.0) / provider.row_height).floor() as usize;
+            (row < provider.select.labels.len()).then_some(row)
+        });
+        if let Some(provider) = &mut self.provider
+            && provider.hovered != next
+        {
+            provider.hovered = next;
+            self.mark_provider_dirty();
+        }
+    }
+
+    fn apply_provider_selection(&mut self, options: &[rp5::NodeId], selected: usize) {
+        let Some(document) = &mut self.document else {
+            return;
+        };
+        for (index, &node) in options.iter().enumerate() {
+            if let rp5::NodeKind::Element { attrs, .. } = &mut document.nodes[node].kind {
+                if index == selected {
+                    if !attrs.iter().any(|attr| attr.name == "selected") {
+                        attrs.push(rp5::Attribute {
+                            name: "selected".into(),
+                            value: String::new(),
+                            namespace: None,
+                            prefix: None,
+                        });
+                    }
+                } else {
+                    attrs.retain(|attr| attr.name != "selected");
+                }
+            }
+        }
+    }
+
+    fn provider_click(&mut self, x: f64, y: f64) -> bool {
+        let (x, y) = (x as f32, y as f32);
+        let (inside_select, inside_panel, row) = {
+            let Some(provider) = self.provider.as_ref() else {
+                return false;
+            };
+            let inside_select = self
+                .viewport
+                .clip_rect(provider.select.rect)
+                .is_some_and(|rect| {
+                    x >= rect[0] && x < rect[0] + rect[2] && y >= rect[1] && y < rect[1] + rect[3]
+                });
+            let (inside_panel, row) = if provider.open
+                && let Some(panel) = provider.panel
+                && x >= panel[0]
+                && x < panel[0] + panel[2]
+                && y >= panel[1]
+                && y < panel[1] + panel[3]
+            {
+                let row = ((y - panel[1] - 6.0) / provider.row_height).floor();
+                (row >= 0.0 && (row as usize) < provider.select.labels.len(), (row as usize).max(0))
+            } else {
+                (false, 0)
+            };
+            (inside_select, inside_panel, row)
+        };
+        if self.provider.as_ref().is_some_and(|provider| provider.open) {
+            if inside_panel {
+                let options = self.provider.as_ref().unwrap().select.option_nodes.clone();
+                self.close_provider();
+                self.apply_provider_selection(&options, row);
+                self.layout_attempted = false;
+                self.mark_provider_dirty();
+                return true;
+            }
+            self.close_provider();
+            self.mark_provider_dirty();
+            return inside_select;
+        }
+        if inside_select {
+            self.open_provider()
+        } else {
+            false
         }
     }
 
@@ -519,8 +745,10 @@ impl Hull {
                 self.links = links::Links::default();
                 self.tooltip = None;
                 self.hovered_link = None;
+                self.provider = None;
                 self.html = None;
                 self.document = None;
+                self.initial_document = None;
                 self.css = css::Css::default();
                 self.scripts = scripts::Scripts::default();
                 self.layout_attempted = false;
@@ -749,13 +977,12 @@ impl Hull {
                         ),
                     );
                     self.scripts.extract(&document, &self.page_url);
-                    if let Some(javascript) = &mut self.javascript {
-                        javascript.begin_page(
-                            self.generation,
-                            self.page_url.clone(),
-                            self.scripts.sources.clone(),
-                            document,
-                        );
+                    if self.javascript.is_some() {
+                        // Stylesheets block document scripts. Collect them first
+                        // so geometry queries made during initialization see the
+                        // page styles that positioned the element being measured.
+                        self.css.parse_document(&document, &self.page_url);
+                        self.initial_document = Some(document);
                     } else {
                         self.css.parse_document(&document, &self.page_url);
                         self.images.collect_favicon(&document, &self.page_url);
@@ -953,6 +1180,10 @@ impl ApplicationHandler for Hull {
                 }
             }
             if let Some(document) = javascript.take_initial_document(self.generation) {
+                // The live page can add stylesheet links while it initializes.
+                // Re-collect from the frozen DOM so those sheets participate in
+                // the rendered frame and in later geometry queries.
+                self.css = css::Css::default();
                 self.css.parse_document(&document, &self.page_url);
                 self.images.collect_favicon(&document, &self.page_url);
                 self.document = Some(document);
@@ -965,6 +1196,29 @@ impl ApplicationHandler for Hull {
             self.start_page(self.page_url.clone());
         }
         self.css.poll_downloads();
+        if self.initial_document.is_some() && !self.css.is_pending() {
+            self.css.freeze();
+            if let Some(javascript) = &mut self.javascript {
+                // The final stylesheet view below is a distinct revision even
+                // though it belongs to the same navigation.
+                let revision = self.generation.saturating_mul(2).max(1);
+                javascript.set_css_snapshot(self.css.snapshot(revision));
+                let (width, height) = self.viewport.extent();
+                javascript.update_viewport(width, height);
+            }
+            if let Some(document) = self.initial_document.take() {
+                if let Some(javascript) = &mut self.javascript {
+                    javascript.begin_page(
+                        self.generation,
+                        self.page_url.clone(),
+                        self.scripts.sources.clone(),
+                        document,
+                    );
+                } else {
+                    self.document = Some(document);
+                }
+            }
+        }
         if self.layout_attempted
             && self.layout_export.as_ref().is_some_and(|layout| {
                 layout
@@ -989,7 +1243,8 @@ impl ApplicationHandler for Hull {
             self.layout_attempted = true;
             self.css.freeze();
             if let Some(javascript) = &self.javascript {
-                javascript.set_css_snapshot(self.css.snapshot(self.generation));
+                let revision = self.generation.saturating_mul(2).saturating_add(1);
+                javascript.set_css_snapshot(self.css.snapshot(revision));
             }
             if let Some(javascript) = &mut self.javascript {
                 let (width, height) = self.viewport.extent();
@@ -1012,23 +1267,8 @@ impl ApplicationHandler for Hull {
                         started.elapsed().as_millis()
                     ),
                 );
-                // CSS overflow can extend beyond the SVG's declared viewBox.
-                // Measure the layout before its paint-oriented vectors move
-                // into their consumers.
-                let mut right = layout.line_extent.0 as f32;
-                let mut bottom = layout.line_extent.1 as f32;
-                for &[x, y, width, height] in &layout.line_rects {
-                    if [x, y, width, height].iter().all(|value| value.is_finite()) {
-                        right = right.max(x + width);
-                        bottom = bottom.max(y + height);
-                    }
-                }
-                for run in &layout.text_runs {
-                    right = right.max(run.x + run.advance_px);
-                    bottom = bottom.max(run.baseline_y + run.size_px * 0.25 + 1.0);
-                }
                 self.viewport
-                    .set_document(right.ceil() as u32, bottom.ceil() as u32);
+                    .set_document(layout.line_extent.0, layout.line_extent.1);
                 self.images.collect(
                     self.document.as_ref().unwrap(),
                     &self.page_url,
@@ -1064,14 +1304,19 @@ impl ApplicationHandler for Hull {
                         ),
                     }
                 }
-                self.static_scene = render::static_scene(
-                    &layout,
-                    &self.viewport,
-                    self.render_atlas.as_ref(),
-                    &scene_images,
-                    self.tooltip.as_ref(),
-                    self.hovered_link,
-                );
+                self.refresh_provider_from_layout(&layout);
+                self.static_scene = {
+                    let dropdown = self.dropdown_overlay();
+                    render::static_scene(
+                        &layout,
+                        &self.viewport,
+                        self.render_atlas.as_ref(),
+                        &scene_images,
+                        self.tooltip.as_ref(),
+                        self.hovered_link,
+                        dropdown.as_ref(),
+                    )
+                };
                 if self.static_scene.dropped != 0 {
                     crate::logging::log(
                         logl::level::WARN,
@@ -1118,6 +1363,13 @@ impl ApplicationHandler for Hull {
         if self.window.is_some() && !self.page_pending() {
             if let Some(navigation) = self.queued_urls.pop_front() {
                 self.open_link(navigation.url, navigation.new_shell);
+            }
+        }
+        if self.provider_animating() {
+            self.scene_dirty = true;
+            self.frame_dirty = true;
+            if let Some(window) = &self.window {
+                window.request_redraw();
             }
         }
         // ShellIO input does not wake Winit's window-event wait. Keep polling
@@ -1171,6 +1423,7 @@ impl ApplicationHandler for Hull {
                 self.links.cancel();
                 self.tooltip = None;
                 self.hovered_link = None;
+                self.provider = None;
                 self.frame_dirty = true;
                 self.redraw_reason = "resize";
                 self.viewport.resize(size.width, size.height);
@@ -1202,6 +1455,7 @@ impl ApplicationHandler for Hull {
                     .then_some((position.x, position.y));
                 self.refresh_tooltip();
                 self.refresh_hover();
+                self.refresh_provider_hover();
                 Ok(())
             }
             WindowEvent::PointerButton {
@@ -1211,7 +1465,10 @@ impl ApplicationHandler for Hull {
                 button: ButtonSource::Mouse(MouseButton::Left),
                 ..
             } => {
-                if self.published_generation == Some(self.generation) {
+                if !(state == ElementState::Pressed
+                    && self.provider_click(position.x, position.y))
+                    && self.published_generation == Some(self.generation)
+                {
                     if let Some(action) = self.links.button(
                         device_id.map(|device| device.into_raw() as u64),
                         state == ElementState::Pressed,
@@ -1237,6 +1494,11 @@ impl ApplicationHandler for Hull {
                 self.pointer = None;
                 self.refresh_tooltip();
                 self.refresh_hover();
+                let was_open = self.provider.as_ref().is_some_and(|provider| provider.open);
+                self.close_provider();
+                if was_open {
+                    self.mark_provider_dirty();
+                }
                 Ok(())
             }
             WindowEvent::ModifiersChanged(modifiers) => {
@@ -1290,6 +1552,7 @@ impl ApplicationHandler for Hull {
                 if !self.pending_publish && self.frame_dirty && self.scene_dirty {
                     let scene = self.layout_export.as_ref().map(|layout| {
                         let images = self.images.scene_images();
+                        let dropdown = self.dropdown_overlay();
                         render::static_scene(
                             layout,
                             &self.viewport,
@@ -1297,6 +1560,7 @@ impl ApplicationHandler for Hull {
                             &images,
                             self.tooltip.as_ref(),
                             self.hovered_link,
+                            dropdown.as_ref(),
                         )
                     });
                     if let Some(scene) = scene {

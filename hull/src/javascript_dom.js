@@ -111,6 +111,25 @@
     class Element extends Node {
         get innerHTML() { return request('innerHTML',state(this).id); }
         set innerHTML(value) { request('innerHTML',state(this).id,value==null?'':string(value)); }
+        get children() {
+            const s=state(this);
+            if(!s.elementChildren)s.elementChildren=new HTMLCollection(token,s.id,'',true);
+            return s.elementChildren;
+        }
+        get childElementCount() { return this.children.length; }
+        get firstElementChild() { return this.children.item(0); }
+        get lastElementChild() {
+            const children=this.children;
+            return children.item(children.length-1);
+        }
+        get nextElementSibling() {
+            for(let node=this.nextSibling;node;node=node.nextSibling)if(node.nodeType===1)return node;
+            return null;
+        }
+        get previousElementSibling() {
+            for(let node=this.previousSibling;node;node=node.previousSibling)if(node.nodeType===1)return node;
+            return null;
+        }
         get style(){return inlineStyle(this);}
         set style(value){inlineStyle(this).cssText=value;}
         get tagName() { return state(this).name; }
@@ -118,6 +137,21 @@
         get namespaceURI() { return get(this, 'namespaceURI'); }
         get id() { return attribute(this, 'get', 'id') ?? ''; }
         set id(value) { attribute(this, 'set', 'id', string(value)); }
+        get hidden() { return attribute(this, 'get', 'hidden') !== null; }
+        set hidden(value) {
+            if (value) this.setAttribute('hidden', '');
+            else this.removeAttribute('hidden');
+        }
+        get disabled() { return attribute(this, 'get', 'disabled') !== null; }
+        set disabled(value) {
+            if (value) this.setAttribute('disabled', '');
+            else this.removeAttribute('disabled');
+        }
+        get readOnly() { return attribute(this, 'get', 'readonly') !== null; }
+        set readOnly(value) {
+            if (value) this.setAttribute('readonly', '');
+            else this.removeAttribute('readonly');
+        }
         get className() {
             if (get(this, 'namespaceURI') !== 'http://www.w3.org/1999/xhtml') throw new DOMException('SVGAnimatedString is not implemented', 'NotSupportedError');
             return attribute(this, 'get', 'class') ?? '';
@@ -298,7 +332,7 @@
     function collectionIds(value) {
         const c = collections.get(value);
         if (!c) throw new TypeError('Illegal invocation');
-        return request('tags', c.root, c.name);
+        return c.direct ? request('elementChildren', c.root) : request('tags', c.root, c.name);
     }
     function collectionNames(value, ids = collectionIds(value)) {
         const names = [];
@@ -332,7 +366,7 @@
         return Number.isInteger(value) && value < 4294967295 ? value : null;
     }
     class HTMLCollection {
-        constructor(key, root, name) {
+        constructor(key, root, name, direct=false) {
             if (key !== token) throw new TypeError('Illegal constructor');
             const proxy = new Proxy(this, {
                 get(target, property, receiver) {
@@ -383,7 +417,7 @@
                     return Reflect.getOwnPropertyDescriptor(target, property);
                 },
             });
-            collections.set(this, {root, name}); collections.set(proxy, {root, name});
+            collections.set(this, {root, name, direct}); collections.set(proxy, {root, name, direct});
             return proxy;
         }
         get length() { return collectionIds(this).length; }

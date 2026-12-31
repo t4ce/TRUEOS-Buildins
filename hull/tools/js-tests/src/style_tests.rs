@@ -25,7 +25,7 @@ fn style_locks_span_sources_and_reset_on_navigation() {
     let mut runtime = Runtime::start().unwrap();
     for (generation, width) in [(1, 10), (2, 30)] {
         let html = format!(
-            "<p>styled</p><script>document.querySelector('p').style.width='{width}px'</script><script>document.querySelector('p').style.width='99px';if(document.querySelector('p').style.width!=='{width}px')throw Error('field reset or changed')</script>"
+            "<p>styled</p><script>document.querySelector('p').style.width='{width}px'</script><script>document.querySelector('p').style.width='99px';if(document.querySelector('p').style.width!=='99px')throw Error('later same-field write was ignored')</script>"
         );
         let doc = rp5::parse(&html);
         let mut scripts = Scripts::default();
@@ -65,55 +65,55 @@ fn style_locks_span_sources_and_reset_on_navigation() {
                 .unwrap()
                 .2
                 .iter()
-                .any(|a| a.name == "style" && a.value.contains(&format!("{width}px")))
+                .any(|a| a.name == "style" && a.value.contains("99px"))
         );
     }
 }
 
 #[test]
-fn inline_style_commits_first_valid_field_write_and_keeps_identity() {
+fn inline_style_tracks_last_valid_field_write_and_keeps_identity() {
     let mut engine = fixture();
     run(
         &mut engine,
         r#"
     const a=document.getElementById('a'),s=a.style;
     if(!(s instanceof CSSStyleDeclaration)||s!==a.style||s.width!=='2px'||s.parentRule!==null||!('width' in s)||('noSuchStyleField' in s))throw Error('declaration reads');
-    s.width='invalid';s.width='20px';s.width='30px';if(s.width!=='20px')throw Error('first valid write');
-    s.backgroundColor='red';s['background-color']='blue';if(s.backgroundColor!=='red')throw Error('alias');
-    s.setProperty('overflow','hidden','important');s.setProperty('overflow','scroll');if(s.overflow!=='hidden'||s.getPropertyPriority('overflow')!=='important')throw Error('priority');
+    s.width='invalid';s.width='20px';s.width='30px';if(s.width!=='30px')throw Error('last valid write');
+    s.backgroundColor='red';s['background-color']='blue';if(s.backgroundColor!=='#00f')throw Error('alias');
+    s.setProperty('overflow','hidden','important');s.setProperty('overflow','scroll');if(s.overflow!=='scroll'||s.getPropertyPriority('overflow')!=='')throw Error('priority');
     document.getElementById('b').style.width='40px';if(document.getElementById('b').style.width!=='40px')throw Error('element scope');
-    if(!a.getAttribute('style').includes('20px')||s.item(999)!==''||s[0]!==s.item(0)||[...s].length!==s.length)throw Error('rp5 reflection');
+    if(!a.getAttribute('style').includes('30px')||s.item(999)!==''||s[0]!==s.item(0)||[...s].length!==s.length)throw Error('rp5 reflection');
  "#,
     );
 }
 #[test]
-fn css_text_attribute_and_jquery_writes_cannot_bypass_frozen_fields() {
+fn css_text_attribute_and_jquery_writes_keep_normal_last_write_semantics() {
     let mut engine = fixture();
     run(
         &mut engine,
         r#"
     const a=document.getElementById('a');a.style.width='10px';
-    a.style.cssText='width:30px;height:40px';if(a.style.width!=='10px'||a.style.height!=='40px')throw Error('cssText freeze');
+    a.style.cssText='width:30px;height:40px';if(a.style.width!=='30px'||a.style.height!=='40px')throw Error('cssText replacement');
     a.setAttribute('style','width:80px;height:90px;overflow:hidden');
-    if(a.style.width!=='10px'||a.style.height!=='40px'||a.style.overflow!=='hidden')throw Error('attribute bypass');
-    $(a).attr('style','width:99px;display:block');if(a.style.width!=='10px'||a.style.display!=='block')throw Error('jquery bypass');
-    a.removeAttribute('style');if(a.style.width!=='10px')throw Error('removal bypass');
-    const b=document.getElementById('b');b.setAttribute('style','width:7px');b.setAttribute('style','width:9px');b.style.width='11px';if(b.style.width!=='7px')throw Error('first attribute write');
+    if(a.style.width!=='80px'||a.style.height!=='90px'||a.style.overflow!=='hidden')throw Error('attribute replacement');
+    $(a).attr('style','width:99px;display:block');if(a.style.width!=='99px'||a.style.display!=='block')throw Error('jquery replacement');
+    a.removeAttribute('style');if(a.style.width!=='')throw Error('attribute removal');
+    const b=document.getElementById('b');b.setAttribute('style','width:7px');b.setAttribute('style','width:9px');b.style.width='11px';if(b.style.width!=='11px')throw Error('attribute updates');
  "#,
     );
 }
 #[test]
-fn shorthand_and_custom_properties_share_canonical_field_locks() {
+fn shorthand_and_custom_properties_share_canonical_field_accounting() {
     let mut engine = fixture();
     run(
         &mut engine,
         r#"
     const s=document.getElementById('a').style;
-    s.margin='1px 2px';s.marginTop='10px';s.setProperty('margin-left','11px');if(s.marginTop!=='1px'||s.marginLeft!=='2px')throw Error('shorthand locks');
+    s.margin='1px 2px';s.marginTop='10px';s.setProperty('margin-left','11px');if(s.marginTop!=='10px'||s.marginLeft!=='11px')throw Error('shorthand updates');
     s.setProperty('--Tone','red');s.setProperty('--Tone','blue');s.setProperty('--tone','green');
-    if(s.getPropertyValue('--Tone')!=='red'||s.getPropertyValue('--tone')!=='green')throw Error('custom property case');
-    if(s.removeProperty('--Tone')!=='red'||s.getPropertyValue('--Tone')!=='red')throw Error('frozen removal');
-    const b=document.getElementById('b').style;b.paddingLeft='3px';b.padding='10px';if(b.paddingLeft!=='3px')throw Error('longhand protected');
+    if(s.getPropertyValue('--Tone')!=='blue'||s.getPropertyValue('--tone')!=='green')throw Error('custom property case');
+    if(s.removeProperty('--Tone')!=='blue'||s.getPropertyValue('--Tone')!=='')throw Error('custom property removal');
+    const b=document.getElementById('b').style;b.paddingLeft='3px';b.padding='10px';if(b.paddingLeft!=='10px')throw Error('shorthand update');
  "#,
     );
 }

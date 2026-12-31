@@ -15,7 +15,7 @@
   ]) {
     for (const type of ['pointerenter','pointerover','pointermove','pointerdown',
       'pointerup','pointerleave','pointerout','click','focus','focusin',
-      'blur','focusout','keydown','keyup','input']) {
+      'blur','focusout','keydown','keyup','input','wheel']) {
       node.addEventListener(type, event => events.push(
         name + ':' + type + (event.key ? ':' + event.key : '') +
         (event.data ? ':' + event.data : '') + (event.isTrusted ? '!' : 'x')));

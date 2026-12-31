@@ -186,13 +186,14 @@ mod tests {
         ).unwrap();
         let later = render(&live.borrow());
         assert_eq!(later.text_runs[0].text, "later");
-        // Inline fields already committed by initialization remain latched.
-        assert_eq!(later.text_runs[0].color, [12, 34, 56, 255]);
+        // The live geometry view tracks normal last-write-wins inline styles.
+        // The already frozen render snapshot remains immutable.
+        assert_eq!(later.text_runs[0].color, [255, 0, 0, 255]);
         assert!(
             later
                 .background_quads
                 .iter()
-                .any(|quad| quad.color == [78, 90, 123, 255])
+                .any(|quad| quad.color == [0, 255, 0, 255])
         );
 
         let frozen_again = render(&frozen);
@@ -205,6 +206,44 @@ mod tests {
                 .iter()
                 .any(|quad| quad.color == [78, 90, 123, 255])
         );
+    }
+
+    #[test]
+    fn overflow_containers_clip_paint_and_do_not_inflate_document_scroll_extent() {
+        let (_, clipped) = export(
+            "<div id=guard><div id=probe style='width:32768px;height:32768px;background:red'>x</div></div>",
+            "html,body{margin:0;width:100%;height:100%;overflow:hidden}#guard{width:100px;height:50px;overflow:hidden}#probe{background:red}",
+        );
+        assert_eq!(clipped.line_extent, (1280, 720));
+        let red: Vec<_> = clipped
+            .background_quads
+            .iter()
+            .filter(|quad| quad.color == [255, 0, 0, 255])
+            .collect();
+        assert!(!red.is_empty());
+        assert!(red.iter().all(|quad| quad.rect[2] <= 100.0 && quad.rect[3] <= 50.0));
+        assert!(clipped.text_runs.iter().any(|run| run.text == "x" && run.clip.is_some()));
+
+        let (_, visible) = export(
+            "<div id=probe style='width:2000px;height:2000px'></div>",
+            "html,body{margin:0}",
+        );
+        assert_eq!(visible.line_extent, (2000, 2000));
+
+        let (_, body_scroll) = export(
+            "<div id=probe style='width:2000px;height:2000px'></div>",
+            "html,body{margin:0;overflow:auto}",
+        );
+        assert_eq!(body_scroll.line_extent, (2000, 2000));
+    }
+
+    #[test]
+    fn body_overflow_hidden_contains_monaco_style_large_internal_guards() {
+        let (_, output) = export(
+            "<main id=editor><div class=monaco><div class=guard><div class=lines style='width:16777216px;height:16777216px'></div></div></div></main>",
+            "html,body{margin:0;height:100%;overflow:hidden}.monaco{width:1280px;height:600px}.guard{width:100%;height:100%;overflow:hidden}.lines{position:absolute;overflow:hidden}",
+        );
+        assert_eq!(output.line_extent, (1280, 720));
     }
 
     #[test]
@@ -679,6 +718,13 @@ mod tests {
         assert_eq!(options.len(), 3);
         assert!(output.node_rects[select].is_some());
         assert!(options.iter().all(|&id| output.node_rects[id].is_none()));
+        assert_eq!(output.select_boxes.len(), 1);
+        let select_box = &output.select_boxes[0];
+        assert_eq!(select_box.node, select);
+        assert_eq!(select_box.labels, ["Rust", "TypeScript", "Plain Text"]);
+        assert_eq!(select_box.selected, 1);
+        assert_eq!(select_box.option_nodes.len(), 3);
+        assert!(select_box.font_size > 0.0);
         let texts: Vec<_> = output.text_runs.iter().map(|run| run.text.as_str()).collect();
         assert!(texts.contains(&"TypeScript"));
         assert!(texts.contains(&"v"));

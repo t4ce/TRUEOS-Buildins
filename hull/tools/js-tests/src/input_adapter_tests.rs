@@ -349,4 +349,15 @@ fn winit_hid_translates_to_dom_input_records() {
     assert_eq!(records[0]["kind"], "__hull_dom_modifiers");
     assert_eq!(records[0]["shift"], true);
     assert_eq!(records[0]["control"], true);
+
+    let wheel = WindowEvent::MouseWheel {
+        device_id: None,
+        delta: MouseScrollDelta::LineDelta(1.0, -2.0),
+        phase: TouchPhase::Moved,
+    };
+    let records = dom_events(77, &wheel);
+    assert_eq!(records[0]["kind"], "__hull_dom_wheel");
+    assert_eq!(records[0]["delta_x"], -1.0);
+    assert_eq!(records[0]["delta_y"], 2.0);
+    assert_eq!(records[0]["delta_mode"], 1);
 }

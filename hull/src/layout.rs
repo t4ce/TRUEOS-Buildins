@@ -22,6 +22,7 @@ use rp5::{Document, NodeId as HtmlId, NodeKind};
 use hashbrown::HashMap;
 use core::{fmt::Write, cell::RefCell};
 use taffy::prelude::*;
+use taffy::{Overflow, Point};
 
 #[derive(Debug)]
 pub(super) enum LayoutError {
@@ -61,6 +62,7 @@ pub(super) struct Export {
     /// Frozen content boxes. Image completion changes paint only.
     pub image_boxes: Vec<ImageBox>,
     pub link_boxes: Vec<LinkBox>,
+    pub select_boxes: Vec<SelectBox>,
     /// Union of each node's laid-out fragments, in document coordinates.
     pub node_rects: Vec<Option<[f32; 4]>>,
     /// Latest finite animation completion on the retained document timeline.
@@ -103,6 +105,16 @@ pub(super) struct LinkBox {
     pub rect: [f32; 4],
     /// Only painted text fragments receive hover ink; broad click boxes do not.
     pub hover_color: Option<[u8; 4]>,
+}
+
+#[derive(Clone)]
+pub(super) struct SelectBox {
+    pub node: HtmlId,
+    pub rect: [f32; 4],
+    pub option_nodes: Vec<HtmlId>,
+    pub labels: Vec<String>,
+    pub selected: usize,
+    pub font_size: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -411,9 +423,20 @@ fn export(
             continue;
         }
         let options = select_options(document, id);
-        let label = select_label(document, &options).unwrap_or_default();
-        let width_hint = select_width_hint(document, &options, text_metrics[id].font_size);
-        select_infos[id] = Some(SelectInfo { label, width_hint });
+        let labels: Vec<String> = options
+            .iter()
+            .map(|&option| option_label(document, option))
+            .collect();
+        let selected = select_selected_index(document, &options);
+        let label = labels.get(selected).cloned().unwrap_or_default();
+        let width_hint = select_width_hint(&labels, text_metrics[id].font_size);
+        select_infos[id] = Some(SelectInfo {
+            label,
+            labels,
+            selected,
+            option_nodes: options,
+            width_hint,
+        });
         let mut pending: Vec<_> = document.nodes[id].children.clone();
         while let Some(child) = pending.pop() {
             select_descendants[child] = true;
@@ -621,13 +644,36 @@ fn export(
     let mut text_svg = String::new();
     let mut text_runs = Vec::new();
     let mut tooltip_runs = Vec::new();
+    for (id, info) in select_infos.iter().enumerate() {
+        let Some(info) = info else {
+            continue;
+        };
+        for label in &info.labels {
+            tooltip_runs.push(TextRun {
+                text: label.clone(),
+                x: 0.0,
+                baseline_y: 0.0,
+                size_px: text_metrics[id].font_size,
+                advance_px: estimate_text_width(label, text_metrics[id].font_size),
+                color: [220, 220, 224, 255],
+                link: None,
+                hover_color: None,
+                clip: None,
+            });
+        }
+    }
     let mut image_boxes = Vec::new();
     let mut link_boxes = Vec::new();
-    let mut pending = vec![(root, 0.0f32, 0.0f32)];
-    while let Some((tid, parent_x, parent_y)) = pending.pop() {
+    let mut select_boxes = Vec::new();
+    // A box's own background, border and text are clipped by ancestor scroll
+    // containers. Its children are additionally clipped by its own overflow.
+    let mut paint_clips: Vec<Option<[f32; 4]>> = vec![None; document.nodes.len()];
+    let mut pending = vec![(root, 0.0f32, 0.0f32, None)];
+    while let Some((tid, parent_x, parent_y, inherited_clip)) = pending.pop() {
         let box_layout = tree.layout(tid)?;
         let left = project_position(parent_x + box_layout.location.x);
         let top = project_position(parent_y + box_layout.location.y);
+        let mut child_clip = inherited_clip;
         if let Some(&id) = owners.get(&tid) {
             if !hidden[id] && !contents[id] {
                 fragments[id].push(BoxRect {
@@ -636,15 +682,47 @@ fn export(
                     width: project_extent(box_layout.size.width),
                     height: project_extent(box_layout.size.height),
                 });
+                let clip_path = text_metrics[id].clip.map(|clip| {
+                    clip_rect(clip, &fragments).unwrap_or([0.0, 0.0, 0.0, 0.0])
+                });
+                let paint_clip = intersect_clips(inherited_clip, clip_path);
+                paint_clips[id] = paint_clip;
+                if atomic_select[id] && !hidden[id]
+                    && let Some(info) = &select_infos[id]
+                {
+                    if let Some(rect) = clip_to_rect(
+                        [
+                            left,
+                            top,
+                            project_extent(box_layout.size.width),
+                            project_extent(box_layout.size.height),
+                        ],
+                        paint_clip,
+                    ) {
+                        select_boxes.push(SelectBox {
+                            node: id,
+                            rect,
+                            option_nodes: info.option_nodes.clone(),
+                            labels: info.labels.clone(),
+                            selected: info.selected,
+                            font_size: text_metrics[id].font_size,
+                        });
+                    }
+                }
                 if text_metrics[id].paints()
                     && (link_owners[id] == Some(id) || document.name(id) == "img")
                 {
                     if let Some(node) = link_owners[id] {
-                        link_boxes.push(LinkBox {
-                            node,
-                            rect: [left, top, box_layout.size.width, box_layout.size.height],
-                            hover_color: None,
-                        });
+                        if let Some(rect) = clip_to_rect(
+                            [left, top, box_layout.size.width, box_layout.size.height],
+                            paint_clip,
+                        ) {
+                            link_boxes.push(LinkBox {
+                                node,
+                                rect,
+                                hover_color: None,
+                            });
+                        }
                         if node == id
                             && let Some(title) = document
                                 .element(id)
@@ -674,9 +752,8 @@ fn export(
                 if document.name(id) == "img" && text_metrics[id].paints() {
                     let horizontal = box_layout.border.left + box_layout.padding.left;
                     let vertical = box_layout.border.top + box_layout.padding.top;
-                    image_boxes.push(ImageBox {
-                        node: id,
-                        rect: [
+                    if let Some(rect) = clip_to_rect(
+                        [
                             project_position(left + horizontal),
                             project_position(top + vertical),
                             (box_layout.size.width
@@ -690,7 +767,10 @@ fn export(
                                 - box_layout.padding.bottom)
                                 .clamp(0.0, MAX_IMAGE_EDGE),
                         ],
-                    });
+                        paint_clip,
+                    ) {
+                        image_boxes.push(ImageBox { node: id, rect });
+                    }
                 }
                 if let Some(context) = tree.get_node_context(tid) {
                     if !context.metrics.paints()
@@ -699,13 +779,7 @@ fn export(
                     {
                         continue;
                     }
-                    let clip = match context.metrics.clip {
-                        Some(clip) => match clip_rect(clip, &fragments) {
-                            Some(rect) => Some(rect),
-                            None => continue,
-                        },
-                        None => None,
-                    };
+                    let clip = paint_clip;
                     let translate_x = translation_x(context.metrics.translate, &fragments);
                     let translate_y = translation_y(context.metrics.translate, &fragments);
                     let line_height = context.metrics.line_height.used(context.metrics.font_size);
@@ -735,19 +809,25 @@ fn export(
                         let length = estimate_text_width(line, context.metrics.font_size);
                         let link = link_owners[id];
                         if let Some(node) = link_owners[id] {
-                            link_boxes.push(LinkBox {
-                                node,
-                                rect: [
+                            if let Some(rect) = clip_to_rect(
+                                [
                                     x,
                                     text_top + translate_y + line_index as f32 * line_height,
                                     length,
                                     line_height,
                                 ],
-                                hover_color: Some(
-                                    hover_colors[node]
-                                        .unwrap_or_else(|| context.metrics.paint_color(context.metrics.color)),
-                                ),
-                            });
+                                paint_clip,
+                            ) {
+                                link_boxes.push(LinkBox {
+                                    node,
+                                    rect,
+                                    hover_color: Some(
+                                        hover_colors[node].unwrap_or_else(|| {
+                                            context.metrics.paint_color(context.metrics.color)
+                                        }),
+                                    ),
+                                });
+                            }
                         }
                         let color = context.metrics.paint_color(context.metrics.color);
                         let [r, g, b, a] = color;
@@ -802,13 +882,30 @@ fn export(
                         });
                     }
                 }
+                child_clip = intersect_clips(
+                    paint_clip,
+                    overflow_clip(
+                        styles[id].overflow,
+                        document.name(id) == "html" || document.name(id) == "body",
+                        left,
+                        top,
+                        project_extent(box_layout.size.width),
+                        project_extent(box_layout.size.height),
+                        [
+                            box_layout.border.top,
+                            box_layout.border.right,
+                            box_layout.border.bottom,
+                            box_layout.border.left,
+                        ],
+                    ),
+                );
             }
         }
         pending.extend(
             tree.children(tid)?
                 .into_iter()
                 .rev()
-                .map(|child| (child, left, top)),
+                .map(|child| (child, left, top, child_clip)),
         );
     }
     let node_rects = fragments
@@ -865,23 +962,19 @@ fn export(
             if text_metrics[id].paints()
                 && matches!(document.nodes[id].kind, NodeKind::Element { .. })
             {
-                let clip = match text_metrics[id].clip {
-                    Some(clip) => match clip_rect(clip, &fragments) {
-                        Some(rect) => Some(rect),
-                        None => continue,
-                    },
-                    None => None,
-                };
+                let clip = paint_clips[id];
                 let paint_color = |color| text_metrics[id].paint_color(color);
                 let translate_x = translation_x(text_metrics[id].translate, &fragments);
                 let translate_y = translation_y(text_metrics[id].translate, &fragments);
                 if let Some(rect) = rect {
-                    let painted_rect = [
+                    let Some(painted_rect) = clip_to_rect([
                         rect.left + translate_x,
                         rect.top + translate_y,
                         rect.width,
                         rect.height,
-                    ];
+                    ], clip) else {
+                        continue;
+                    };
                     rectangles.push((id, painted_rect[0], painted_rect[1], painted_rect[2], painted_rect[3]));
                     if !hidden[id]
                         && !contents[id]
@@ -927,7 +1020,7 @@ fn export(
                             rect.width,
                             rect.height,
                         ];
-                        let rect = clip.map_or(Some(rect), |clip| intersect_rect(rect, clip));
+                        let rect = clip_to_rect(rect, clip);
                         let Some(rect) = rect else {
                             continue;
                         };
@@ -979,7 +1072,31 @@ fn export(
     } else {
         String::new()
     };
-    let extent = project_extent(tree.layout(root)?.size.height).max(viewport.1 as f32);
+    let mut document_width = viewport.0 as f32;
+    let mut document_height = viewport.1 as f32;
+    let mut include = |rect: [f32; 4]| {
+        if rect.iter().all(|value| value.is_finite()) {
+            document_width = document_width.max(rect[0] + rect[2]);
+            document_height = document_height.max(rect[1] + rect[3]);
+        }
+    };
+    for &(_, x, y, width, height) in &rectangles {
+        include([x, y, width, height]);
+    }
+    for run in &text_runs {
+        if let Some(rect) = clip_to_rect(
+            [
+                run.x,
+                run.baseline_y - run.size_px * 0.9,
+                run.advance_px,
+                run.size_px * 1.15 + 1.0,
+            ],
+            run.clip,
+        ) {
+            include(rect);
+        }
+    }
+    let extent = project_extent(document_height);
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\"><rect width=\"100%\" height=\"100%\" fill=\"#{r:02x}{g:02x}{b:02x}\" fill-opacity=\"{}\"/>",
         viewport.0, extent, viewport.0, extent, f32::from(a) / 255.0
@@ -1005,11 +1122,15 @@ fn export(
         canvas_color,
         border_quads,
         button_boxes,
-        line_extent: (viewport.0, extent.ceil() as u32),
+        line_extent: (
+            project_extent(document_width).ceil() as u32,
+            project_extent(document_height).ceil() as u32,
+        ),
         text_runs,
         tooltip_runs,
         image_boxes,
         link_boxes,
+        select_boxes,
         node_rects,
         animation_end_ms,
     })
@@ -1180,6 +1301,9 @@ struct TextMeasureContext {
 #[derive(Clone)]
 struct SelectInfo {
     label: String,
+    labels: Vec<String>,
+    selected: usize,
+    option_nodes: Vec<HtmlId>,
     width_hint: f32,
 }
 
@@ -1386,6 +1510,14 @@ fn apply_css<'a>(
             positioned = !matches!(value, lightningcss::properties::position::Position::Static);
         }
         match property {
+            Property::Overflow(value) => {
+                style.overflow = Point {
+                    x: css_overflow(value.x),
+                    y: css_overflow(value.y),
+                };
+            }
+            Property::OverflowX(value) => style.overflow.x = css_overflow(*value),
+            Property::OverflowY(value) => style.overflow.y = css_overflow(*value),
             Property::Color(value) => color_winner = Some(value),
             // One closed loop uses one color: the cascaded top-border color.
             Property::Border(value) => border_color_winner = Some(&value.color),
@@ -1660,6 +1792,16 @@ fn apply_css<'a>(
             bottom: LengthPercentageAuto::AUTO,
             right: LengthPercentageAuto::AUTO,
         };
+    }
+}
+
+fn css_overflow(value: lightningcss::properties::overflow::OverflowKeyword) -> Overflow {
+    use lightningcss::properties::overflow::OverflowKeyword;
+    match value {
+        OverflowKeyword::Visible => Overflow::Visible,
+        OverflowKeyword::Hidden => Overflow::Hidden,
+        OverflowKeyword::Clip => Overflow::Clip,
+        OverflowKeyword::Scroll | OverflowKeyword::Auto => Overflow::Scroll,
     }
 }
 
@@ -2512,11 +2654,10 @@ fn option_label(document: &Document, id: HtmlId) -> String {
     document.text_content(id).trim().to_owned()
 }
 
-fn select_label(document: &Document, options: &[HtmlId]) -> Option<String> {
-    let option = options
+fn select_selected_index(document: &Document, options: &[HtmlId]) -> usize {
+    options
         .iter()
-        .copied()
-        .find(|&node| {
+        .position(|&node| {
             document
                 .element(node)
                 .is_some_and(|(_, _, attrs)| {
@@ -2525,14 +2666,13 @@ fn select_label(document: &Document, options: &[HtmlId]) -> Option<String> {
                         .any(|attr| attr.namespace.is_none() && attr.name == "selected")
                 })
         })
-        .or_else(|| options.first().copied())?;
-    Some(option_label(document, option))
+        .unwrap_or(0)
 }
 
-fn select_width_hint(document: &Document, options: &[HtmlId], font_size: f32) -> f32 {
-    let content = options
+fn select_width_hint(labels: &[String], font_size: f32) -> f32 {
+    let content = labels
         .iter()
-        .map(|&option| estimate_text_width(&option_label(document, option), font_size))
+        .map(|label| estimate_text_width(label, font_size))
         .fold(0.0_f32, f32::max);
     content + estimate_text_width("v", font_size) + font_size * 0.5
 }
@@ -2658,6 +2798,63 @@ fn intersect_rect(a: [f32; 4], b: [f32; 4]) -> Option<[f32; 4]> {
     let right = (a[0] + a[2]).min(b[0] + b[2]);
     let bottom = (a[1] + a[3]).min(b[1] + b[3]);
     (right > left && bottom > top).then_some([left, top, right - left, bottom - top])
+}
+
+/// `None` means unbounded; `Some` with a zero extent is a deliberately empty
+/// clip and must not become unbounded again when combined with another clip.
+fn intersect_clips(a: Option<[f32; 4]>, b: Option<[f32; 4]>) -> Option<[f32; 4]> {
+    match (a, b) {
+        (None, None) => None,
+        (Some(clip), None) | (None, Some(clip)) => Some(clip),
+        (Some(a), Some(b)) => Some(intersect_rect(a, b).unwrap_or([0.0, 0.0, 0.0, 0.0])),
+    }
+}
+
+fn clip_to_rect(rect: [f32; 4], clip: Option<[f32; 4]>) -> Option<[f32; 4]> {
+    clip.map_or(Some(rect), |clip| intersect_rect(rect, clip))
+}
+
+fn overflow_clip(
+    overflow: Point<Overflow>,
+    viewport_owner: bool,
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
+    border: [f32; 4],
+) -> Option<[f32; 4]> {
+    let clips = |value: Overflow| {
+        matches!(value, Overflow::Hidden | Overflow::Clip)
+            || matches!(value, Overflow::Scroll) && !viewport_owner
+    };
+    let clip_x = clips(overflow.x);
+    let clip_y = clips(overflow.y);
+    if !clip_x && !clip_y {
+        return None;
+    }
+    let [top_border, right_border, bottom_border, left_border] = border;
+    let (left_edge, right_edge) = if clip_x {
+        (
+            left + left_border,
+            (left + width - right_border).max(left + left_border),
+        )
+    } else {
+        (-MAX_DOCUMENT_EDGE, MAX_DOCUMENT_EDGE)
+    };
+    let (top_edge, bottom_edge) = if clip_y {
+        (
+            top + top_border,
+            (top + height - bottom_border).max(top + top_border),
+        )
+    } else {
+        (-MAX_DOCUMENT_EDGE, MAX_DOCUMENT_EDGE)
+    };
+    Some([
+        left_edge,
+        top_edge,
+        right_edge - left_edge,
+        bottom_edge - top_edge,
+    ])
 }
 
 fn translation_x(translate: Option<TranslateRef>, fragments: &[Vec<BoxRect>]) -> f32 {
@@ -2818,6 +3015,9 @@ fn used_for_layout(name: &str) -> bool {
             | "border-bottom-style"
             | "border-left-style"
             | "position"
+            | "overflow"
+            | "overflow-x"
+            | "overflow-y"
             | "top"
             | "right"
             | "bottom"

@@ -70,7 +70,8 @@ target/bubble dispatch, cancellation, once/passive and listener objects. The
 actor fires readystatechange/DOMContentLoaded after source/job completion; ready
 callbacks and their jobs precede the first frozen render snapshot. Native Winit
 resize/focus/blur records also dispatch on the window. Raw keyboard/pointer
-records retain hullInput: DOM focus/hit-test targeting is not implemented.
+records retain hullInput while the parallel DOM bridge translates pointer,
+focus, keyboard and wheel records into trusted events.
 AbortSignal options, HTML on* attributes, automatic window load/complete and
 specialized keyboard/pointer event interfaces are not claimed by this admission.
 jquery_tests execute the production JS binding and Rust adapter against the same
@@ -110,9 +111,9 @@ promises waiting for first-frame confirmation, failure/supersession, navigation
 isolation and no native close when Hull is dropped. No media is downloaded.
 
 Inline CSS fixtures use Lightning CSS and the production style attribute. They
-check first valid writes per field/element/navigation, camel-case aliases,
-shorthand protection, custom properties, cssText/attribute/jQuery bypass attempts,
-invalid values/priorities, quota rejection and navigation reset. Sandbox fixtures
+check last-write-wins field updates, camel-case aliases, shorthands, custom
+properties, cssText/attribute/jQuery replacements, invalid values/priorities,
+quota rejection and navigation reset. Sandbox fixtures
 check that the accepted style reaches the first diagnostic SVG.
 
 Both timeout and interval pairs share native actor deadlines, IDs and cancellation.

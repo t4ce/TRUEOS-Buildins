@@ -510,6 +510,19 @@ fn run(options: Options) -> Result<(), String> {
         if !options.no_window {
             runtime.update_viewport(options.width, options.height);
         }
+        // Classic document scripts run after blocking stylesheets have had a
+        // chance to supply layout. Seed the same frozen CSS view the native UI4
+        // host provides before admitting the page's JavaScript.
+        let mut initial_css = css::Css::default();
+        initial_css.parse_document(&document, page_url);
+        for _ in 0..32 {
+            if !initial_css.is_pending() {
+                break;
+            }
+            initial_css.poll_downloads();
+        }
+        initial_css.freeze();
+        runtime.set_css_snapshot(initial_css.snapshot(1));
         runtime.begin_page(1, page_url, sources, document);
         let frozen = loop {
             let turn_start = Instant::now();
@@ -593,7 +606,7 @@ fn run(options: Options) -> Result<(), String> {
     }
     css.freeze();
     if let Some(runtime) = &mut live_runtime {
-        runtime.set_css_snapshot(css.snapshot(1));
+        runtime.set_css_snapshot(css.snapshot(2));
         if !options.no_window {
             runtime.update_viewport(options.width, options.height);
         }

@@ -317,6 +317,7 @@ fn winit_dom_bridge_delivers_hover_focus_keyboard_and_input_events() {
         json!({"kind":"__hull_dom_pointerup","window_id":1,"x":50.0,"y":30.0,"button":0,"pointer_id":7}),
         json!({"kind":"__hull_dom_keydown","window_id":1,"key":"k","code":"KeyK","text":"k","repeat":false}),
         json!({"kind":"__hull_dom_keyup","window_id":1,"key":"k","code":"KeyK","text":null,"repeat":false}),
+        json!({"kind":"__hull_dom_wheel","window_id":1,"delta_x":0.0,"delta_y":48.0,"delta_mode":0}),
         json!({"kind":"__hull_dom_pointermove","window_id":1,"x":50.0,"y":140.0,"pointer_id":7,"pointer_type":"mouse","primary":true}),
         json!({"kind":"__hull_dom_pointerdown","window_id":1,"x":50.0,"y":140.0,"button":0,"pointer_id":7}),
         json!({"kind":"__hull_dom_pointerup","window_id":1,"x":50.0,"y":140.0,"button":0,"pointer_id":7}),
@@ -345,7 +346,7 @@ fn winit_dom_bridge_delivers_hover_focus_keyboard_and_input_events() {
             const required = [
                 'card:pointerover!', 'card:pointerenter!', 'card:pointermove!',
                 'card:pointerdown!', 'card:focus!', 'card:focusin!', 'card:pointerup!',
-                'card:click!', 'card:keydown:k!', 'card:keyup:k!', 'card:pointerleave!',
+                'card:click!', 'card:keydown:k!', 'card:keyup:k!', 'card:wheel!', 'card:pointerleave!',
                 'field:pointerover!', 'field:pointerenter!', 'field:pointerdown!',
                 'field:focus!', 'field:focusin!', 'field:keydown:q!', 'field:input:q!',
                 'field:keyup:q!',

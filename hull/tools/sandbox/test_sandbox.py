@@ -85,18 +85,30 @@ class SandboxWorkflow(unittest.TestCase):
         self.assertEqual(len(report['video_requests']), 1)
         self.assertTrue(report['video_requests'][0]['url'].endswith('/new.mp4'))
 
-    def test_first_style_write_reaches_svg_and_later_assignment_is_ignored(self):
+    def test_latest_style_write_reaches_the_initial_svg(self):
         self.page("""<p>styled</p><script>
           const s=document.querySelector('p').style;
           s.color='#123456'; s.color='#abcdef';
           s.width='100px'; s.width='200px';
-          if(s.width!=='100px')throw Error('write not frozen');
+          if(s.width!=='200px')throw Error('latest write not retained');
         </script>""")
         report = self.run_page()
         self.assertEqual(report['scripts'][0]['status'], 'executed')
         svg = (self.out / 'layout.svg').read_text()
-        self.assertIn('#123456', svg)
-        self.assertNotIn('#abcdef', svg)
+        self.assertIn('#abcdef', svg)
+        self.assertNotIn('#123456', svg)
+
+    def test_initial_geometry_sees_blocking_stylesheets(self):
+        (self.capture / 'style.css').write_text('#box{width:240px;height:80px}')
+        self.page("""<link rel=stylesheet href=style.css><div id=box></div><script>
+          const rect=document.getElementById('box').getBoundingClientRect();
+          console.log(`INITIAL_GEOMETRY ${Math.round(rect.width)} ${Math.round(rect.height)}`);
+        </script>""", {
+            "https://fixture.test/style.css": {"status": "ok", "path": "style.css", "kind": "css"},
+        })
+        report = self.run_page()
+        self.assertEqual(report['scripts'][0]['status'], 'executed')
+        self.assertIn('INITIAL_GEOMETRY 240 80', (self.out / 'console.log').read_text())
 
     def test_real_dom_css_and_svg_with_independent_script_failures(self):
         (self.capture / "style.css").write_text("#message{color:#123456}")

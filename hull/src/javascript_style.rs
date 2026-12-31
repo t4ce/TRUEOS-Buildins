@@ -1,4 +1,5 @@
-//! Inline CSS through Lightning CSS; each authored field commits only once.
+//! Inline CSS through Lightning CSS. Fields remain writable while the number
+//! of distinct fields each page can admit stays bounded.
 use alloc::{string::{String, ToString}, vec::Vec, borrow::ToOwned, format, vec};
 use super::{DomResult, Gateway, MAX_STRING_BYTES, failure};
 use lightningcss::{
@@ -238,39 +239,41 @@ pub(super) fn call(
             "Unsupported inline CSS operation",
         ));
     }
-    let mut locked = Vec::new();
+    let mut written = Vec::new();
     let mut seen = HashSet::new();
     for name in changes {
         if !seen.insert(name.clone()) || !supported(&name) {
             continue;
         }
         let keys = fields(&name);
-        let locks = gateway.style_locks.borrow();
-        if locks.contains(&(id, "*".into()))
-            || keys.iter().any(|key| locks.contains(&(id, key.clone())))
-            || name == "all" && locks.iter().any(|(node, _)| *node == id)
-        {
-            continue;
-        }
-        drop(locks);
         let pid = PropertyId::from(name.as_str());
         block.remove(&pid);
         if let Some((p, important)) = incoming.as_ref().and_then(|b| b.get(&pid)) {
             block.set(p.into_owned(), important);
         }
-        locked.extend(keys.into_iter().map(|key| (id, key)));
+        written.extend(keys.into_iter().map(|key| (id, key)));
         if name == "all" {
-            locked.push((id, "*".into()));
+            written.push((id, "*".into()));
         }
     }
-    if locked.is_empty() {
+    if written.is_empty() {
         return Ok(if action == "remove" {
             json!(previous)
         } else {
             Value::Null
         });
     }
-    if gateway.style_locks.borrow().len() + locked.len() > MAX_FIELDS {
+    let added = {
+        let existing = gateway.style_locks.borrow();
+        let mut added = HashSet::new();
+        for key in &written {
+            if !existing.contains(key) {
+                added.insert(key.clone());
+            }
+        }
+        added.len()
+    };
+    if gateway.style_locks.borrow().len() + added > MAX_FIELDS {
         return Err(failure(
             "QuotaExceededError",
             "Inline CSS field budget exceeded",
@@ -278,8 +281,8 @@ pub(super) fn call(
     }
     bounded(&block)?;
     let serialized = encode(&block)?;
-    // Write through the ordinary attribute path, then latch the successful fields.
-    // The private raw operation avoids recursion through cssText admission.
+    // Write through the ordinary attribute path. The private raw operation
+    // avoids recursing through cssText admission for the serialized result.
     gateway.call(&json!([
         "attribute",
         id,
@@ -287,7 +290,7 @@ pub(super) fn call(
         "style",
         serialized
     ]))?;
-    gateway.style_locks.borrow_mut().extend(locked);
+    gateway.style_locks.borrow_mut().extend(written);
     Ok(if action == "remove" {
         json!(previous)
     } else {
