@@ -3,7 +3,7 @@
 //! The guest receives only a ticket handle. Rust validates the resolved URL
 //! before starting I/O, bounds request and response bodies, and reads one
 //! completed body before discarding the native operation.
-use alloc::{string::{String, ToString}, vec::Vec};
+use alloc::{borrow::ToOwned, string::{String, ToString}, vec::Vec};
 
 use super::{DomResult, Gateway, failure};
 use serde_json::{Value, json};

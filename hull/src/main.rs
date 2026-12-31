@@ -1758,24 +1758,25 @@ const START_PAGE_HTML: &str = r#"<!doctype html>
 <title>TRUEOS Hull</title>
 <style>
   html { height: 100%; }
-  body { background: #0f1115; color: #e8ecf2; font-family: sans-serif; margin: 0; padding: 24px; box-sizing: border-box; height: 100vh; min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+  body { background: #d7d7da; color: #281a31; font-family: sans-serif; margin: 0; padding: 24px; box-sizing: border-box; height: 100vh; min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; overflow: hidden; }
+  .backdrop { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; }
   .brand-row { width: 100%; display: flex; align-items: center; justify-content: center; gap: 24px; margin-bottom: 18px; }
   .brand-row img { margin: 0; }
   .logo { width: 100%; font-size: 32px; font-weight: bold; letter-spacing: 2px; margin-bottom: 8px; }
-  .sub { width: 100%; color: #8c96a8; font-size: 14px; margin-bottom: 28px; }
+  .sub { width: 100%; color: #5d5266; font-size: 14px; margin-bottom: 28px; }
   form { display: flex; align-items: center; justify-content: center; }
-  input[type="text"] { width: 320px; padding: 10px 14px; font-size: 15px; border: 1px solid #303644; border-radius: 6px; background: #171b22; color: #e8ecf2; }
-  select { box-sizing: border-box; width: 150px; padding: 10px 14px; font-size: 15px; margin-left: 8px; border: 1px solid #303644; border-radius: 6px; background: #171b22; color: #e8ecf2; }
-  button { padding: 10px 18px; font-size: 15px; margin-left: 8px; border: 0; border-radius: 6px; background: #3b82f6; color: #fff; cursor: pointer; }
-  .links { width: 100%; display: flex; justify-content: center; gap: 20px; margin-top: 24px; font-size: 13px; color: #8c96a8; }
-  .links a { color: #7aa7ff; margin: 0; text-decoration: none; }
+  input[type="text"] { width: 320px; padding: 10px 14px; font-size: 15px; border: 1px solid #91869a; border-radius: 6px; background: #f3f1f5; color: #281a31; }
+  select { box-sizing: border-box; width: 150px; padding: 10px 14px; font-size: 15px; margin-left: 8px; border: 1px solid #91869a; border-radius: 6px; background: #f3f1f5; color: #281a31; }
+  button { padding: 10px 18px; font-size: 15px; margin-left: 8px; border: 0; border-radius: 6px; background: #6d3e85; color: #fff; cursor: pointer; }
+  .links { width: 100%; display: flex; justify-content: center; gap: 20px; margin-top: 24px; font-size: 13px; color: #5d5266; }
+  .links a { color: #4e2b7d; margin: 0; text-decoration: none; }
 </style>
 </head>
 <body>
+  <img class="backdrop" src="kernel:logo" width="100%" height="100%" alt="">
   <div class="brand-row">
     <img src="kernel:bgrt" width="540" height="180" alt="Firmware BGRT logo">
     <img src="kernel:intel-graphics" width="180" height="180" alt="Intel Graphics">
-    <img src="kernel:logo" width="320" height="180" alt="TRUEOS">
   </div>
   <div class="logo">TRUEOS · HULL</div>
   <div class="sub">Embedded start page (no JavaScript)</div>
