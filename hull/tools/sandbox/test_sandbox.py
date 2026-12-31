@@ -110,11 +110,27 @@ class SandboxWorkflow(unittest.TestCase):
         self.assertEqual(report['scripts'][0]['status'], 'executed')
         self.assertIn('INITIAL_GEOMETRY 240 80', (self.out / 'console.log').read_text())
 
+    def test_same_origin_fetch_reads_json_and_posts_json(self):
+        self.page("""<p>fetch</p><script>
+          fetch('/api/data').then(response => response.json()).then(async data => {
+            const saved = await fetch('/api/save', {method:'POST', body:JSON.stringify(data)});
+            console.log('FETCH_OK ' + (await saved.json()).saved);
+          }).catch(error => console.log('FETCH_ERR ' + error));
+        </script>""", {
+            "https://fixture.test/api/data": {"status": "ok", "path": "data.json", "kind": "resource"},
+            "https://fixture.test/api/save": {"status": "ok", "path": "save.json", "kind": "resource"},
+        })
+        (self.capture / 'data.json').write_text('{"answer":42}')
+        (self.capture / 'save.json').write_text('{"saved":true}')
+        report = self.run_page('--no-svg')
+        self.assertEqual(report['scripts'][0]['status'], 'executed')
+        self.assertIn('FETCH_OK true', (self.out / 'console.log').read_text())
+
     def test_real_dom_css_and_svg_with_independent_script_failures(self):
         (self.capture / "style.css").write_text("#message{color:#123456}")
         self.page("""<link rel=stylesheet href=style.css><p id=message>before</p>
 <script>document.querySelector('p').textContent='initialized '+window.innerHeight;console.log('first');</script>
-<script>fetch('/unsupported')</script>
+<script>new WebSocket('/unsupported')</script>
 <script>
   const markup = <broken>;
 </script>
@@ -124,7 +140,7 @@ class SandboxWorkflow(unittest.TestCase):
         report = self.run_page()
         self.assertEqual([item["status"] for item in report["scripts"]],
                          ["executed", "failed", "failed", "executed"])
-        self.assertIn("fetch", report["scripts"][1]["error"])
+        self.assertIn("WebSocket", report["scripts"][1]["error"])
         self.assertIn("SyntaxError", report["scripts"][2]["error"])
         source = (self.out / report["scripts"][2]["file"]).read_text()
         self.assertIn("<broken>", source.splitlines()[1])

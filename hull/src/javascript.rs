@@ -137,6 +137,16 @@ struct Published {
     storage: String,
     media: Option<(u64, javascript_dom::media::Request)>,
     receipt: Option<(u64, u32, i32)>,
+    live_document: Option<rp5::Document>,
+    live_scroll: hashbrown::HashMap<usize, (f32, f32)>,
+    live_revision: u64,
+    live_enabled: bool,
+}
+
+pub(super) struct LiveDocument {
+    pub document: rp5::Document,
+    pub scroll: hashbrown::HashMap<usize, (f32, f32)>,
+    pub revision: u64,
 }
 
 #[derive(Clone)]
@@ -391,6 +401,18 @@ impl Runtime {
             return None;
         }
         initial.snapshot.take()
+    }
+
+    pub fn take_live_document(&mut self, generation: u64) -> Option<LiveDocument> {
+        let mut state = self.published.lock().unwrap();
+        if state.generation != generation {
+            return None;
+        }
+        Some(LiveDocument {
+            document: state.live_document.take()?,
+            scroll: core::mem::take(&mut state.live_scroll),
+            revision: state.live_revision,
+        })
     }
 
     /// Explicit capability, deliberately not called by Hull's page-loading path.
@@ -1366,6 +1388,14 @@ fn publish(page: &LocalPage, published: &Mutex<Published>) {
         state.cookies_version = Some(cookies.version());
     }
     drop(cookies);
+    if state.live_enabled && let Some(document) = &page.document {
+        let script_state = page.script_state.borrow();
+        if state.live_revision != script_state.revision {
+            state.live_document = Some(document.borrow().clone());
+            state.live_scroll = script_state.scroll.clone();
+            state.live_revision = script_state.revision;
+        }
+    }
     if let Some(request) = page.media.borrow_mut().pending.take() {
         state.media = Some((page.generation, request));
     }
@@ -1394,6 +1424,13 @@ fn finish_initial(
         .as_ref()
         .map(|document| document.borrow().clone());
     initial.pending = false;
+    {
+        let mut published = published.lock().unwrap();
+        published.live_document = None;
+        published.live_scroll.clear();
+        published.live_revision = page.script_state.borrow().revision;
+        published.live_enabled = true;
+    }
     let _ = reports.try_send(Report::Initialized {
         generation: page.generation,
         capped,

@@ -15,6 +15,26 @@ const MAX_DEPTH: usize = 32;
 pub(super) struct Variables(Arc<HashMap<String, TokenList<'static>>>);
 
 impl Variables {
+    pub fn entries(&self) -> impl Iterator<Item = (String, String)> + '_ {
+        use lightningcss::stylesheet::PrinterOptions;
+        use lightningcss::properties::custom::CustomProperty;
+        self.0.iter().filter_map(|(name, value)| {
+            Property::Custom(CustomProperty {
+                name: CustomPropertyName::from(lightningcss::values::string::CowArcStr::from(
+                    name.clone(),
+                )),
+                value: value.clone(),
+            })
+                .to_css_string(false, PrinterOptions::default())
+                .ok()
+                .and_then(|declaration| {
+                    declaration
+                        .split_once(':')
+                        .map(|(_, value)| (name.clone(), value.trim().to_owned()))
+                })
+        })
+    }
+
     pub fn cascade<'a>(&mut self, properties: impl Iterator<Item = &'a Property<'static>>) {
         let mut raw = None;
         for property in properties {

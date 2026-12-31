@@ -111,6 +111,8 @@ mod initialization_tests;
 mod input_actor_tests;
 #[cfg(test)]
 mod input_adapter_tests;
+#[cfg(test)]
+mod fetch_tests;
 #[path = "../../../src/javascript.rs"]
 mod javascript;
 #[path = "../../../src/javascript_dom.rs"]

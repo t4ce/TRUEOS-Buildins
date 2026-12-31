@@ -29,6 +29,8 @@ pub(super) mod media;
 mod range_api;
 #[path = "javascript_geometry.rs"]
 mod geometry;
+#[path = "javascript_fetch.rs"]
+mod fetch_runtime;
 
 pub(super) fn install_url_with_timers(engine: &mut Engine, timers:Option<timers::SharedTimers>)->Result<(),String>{url_api::install_with_timers(engine,timers)}
 pub(super) fn install_url_only(engine: &mut Engine) -> Result<(), String> {
@@ -40,6 +42,8 @@ pub(super) type SharedCssSnapshot = Arc<crate::execution::Mutex<Option<crate::cs
 #[derive(Default)]
 pub(super) struct ScriptState {
     pub dirty: bool,
+    pub revision: u64,
+    pub scroll: hashbrown::HashMap<usize, (f32, f32)>,
     pub media_navigation: bool,
     pub started: hashbrown::HashSet<usize>,
 }
@@ -186,6 +190,7 @@ fn install_gateway_with_scripts(
         script_state,
         css_snapshot,
         geometry: Default::default(),
+        fetch: Default::default(),
         style_locks:Default::default(),
         initial_nodes,
         mutation_bytes: 0,
@@ -202,6 +207,7 @@ fn install_gateway_with_scripts(
     let source = include_str!("javascript_dom.js")
         .replace("/* HULL_COOKIES */", include_str!("javascript_cookies.js"))
         .replace("/* HULL_STYLE */", include_str!("javascript_style.js"))
+        .replace("/* HULL_FETCH */", include_str!("javascript_fetch.js"))
         .replace("/* HULL_MEDIA */", include_str!("javascript_media.js"))
         .replace("/* HULL_DOM_COMPAT */", include_str!("javascript_dom_compat.js"))
         .replace("/* HULL_DOM_INPUT */", include_str!("javascript_dom_input.js"))
@@ -283,6 +289,7 @@ struct Gateway {
     media:Option<media::SharedMedia>,
     css_snapshot: Option<SharedCssSnapshot>,
     geometry: geometry::GeometryState,
+    fetch: fetch_runtime::FetchState,
     cookies: cookies::SharedCookies,
     document: SharedDocument,
     window: Option<SharedWindowMetrics>,
@@ -340,10 +347,12 @@ impl Gateway {
             && matches!(
                 request.get(0).and_then(Value::as_str),
                 Some("create" | "createNS" | "appendChild" | "insertBefore" | "removeChild"
-                    | "clone" | "set" | "attribute" | "style" | "innerHTML")
+                    | "clone" | "set" | "attribute" | "style" | "innerHTML" | "scrollSet")
             )
         {
             self.geometry.invalidate();
+            let mut script_state = self.script_state.borrow_mut();
+            script_state.revision = script_state.revision.wrapping_add(1).max(1);
         }
         if result.is_ok() && matches!(request.get(0).and_then(Value::as_str), Some("appendChild"|"insertBefore"|"set"|"attribute"|"innerHTML")) {
             self.script_state.borrow_mut().dirty = true;
@@ -449,6 +458,7 @@ impl Gateway {
                 &self.css_snapshot,
                 &self.window,
                 node,
+                &self.script_state.borrow().scroll,
             )));
         }
         if operation == "elementAt" {
@@ -460,7 +470,30 @@ impl Gateway {
                 &self.window,
                 x,
                 y,
+                &self.script_state.borrow().scroll,
             )));
+        }
+        if operation == "fetchStart" {
+            let method = input(args, 1)?;
+            let url = input(args, 2)?;
+            let body = args.get(3).and_then(Value::as_str).unwrap_or("");
+            return fetch_runtime::start(self, method, url, body);
+        }
+        if operation == "fetchPoll" {
+            let handle = args
+                .get(1)
+                .and_then(Value::as_u64)
+                .and_then(|id| u32::try_from(id).ok())
+                .ok_or_else(|| failure("TypeError", "Invalid fetch handle"))?;
+            return fetch_runtime::poll(self, handle);
+        }
+        if operation == "fetchCancel" {
+            let handle = args
+                .get(1)
+                .and_then(Value::as_u64)
+                .and_then(|id| u32::try_from(id).ok())
+                .ok_or_else(|| failure("TypeError", "Invalid fetch handle"))?;
+            return Ok(fetch_runtime::cancel(self, handle));
         }
         let id = args
             .get(1)
@@ -468,6 +501,67 @@ impl Gateway {
             .and_then(|id| usize::try_from(id).ok())
             .filter(|&id| id < self.document.borrow().nodes.len())
             .ok_or_else(|| failure("TypeError", "Invalid node handle"))?;
+        if operation == "computed" {
+            if self.document.borrow().element(id).is_none() {
+                return Err(failure("TypeError", "Expected an Element"));
+            }
+            let name = input(args, 2)?;
+            return Ok(json!(self.geometry.computed_value(
+                &self.document,
+                &self.css_snapshot,
+                &self.window,
+                id,
+                name,
+                &self.script_state.borrow().scroll,
+            )));
+        }
+        if operation == "computedNames" {
+            if self.document.borrow().element(id).is_none() {
+                return Err(failure("TypeError", "Expected an Element"));
+            }
+            return Ok(json!(self.geometry.computed_names(
+                &self.document,
+                &self.css_snapshot,
+                &self.window,
+                id,
+                &self.script_state.borrow().scroll,
+            )));
+        }
+        if operation == "scrollPosition" {
+            let axis = input(args, 2)?;
+            let state = self.script_state.borrow();
+            let pair = state.scroll.get(&id).copied().unwrap_or((0.0, 0.0));
+            return Ok(json!(if axis.eq_ignore_ascii_case("left") {
+                pair.0
+            } else {
+                pair.1
+            }));
+        }
+        if operation == "scrollSet" {
+            let axis = input(args, 2)?;
+            let value = args
+                .get(3)
+                .and_then(Value::as_f64)
+                .filter(|value| value.is_finite())
+                .ok_or_else(|| failure("TypeError", "Expected a finite scroll offset"))? as f32;
+            let mut state = self.script_state.borrow_mut();
+            let offset = state.scroll.entry(id).or_insert((0.0, 0.0));
+            if axis.eq_ignore_ascii_case("left") {
+                offset.0 = value.max(0.0);
+            } else {
+                offset.1 = value.max(0.0);
+            }
+            return Ok(Value::Null);
+        }
+        if operation == "scrollExtent" {
+            return Ok(json!(self.geometry.scroll_extent(
+                &self.document,
+                &self.css_snapshot,
+                &self.window,
+                id,
+                &self.script_state.borrow().scroll,
+            )));
+        }
         if operation == "children" { return Ok(json!(self.document.borrow().nodes[id].children)); }
         if operation == "elementChildren" {
             let document = self.document.borrow();
@@ -906,6 +1000,12 @@ impl Gateway {
             }
             _ => Err(failure("NotSupportedError", "Unsupported DOM operation")),
         }
+    }
+}
+
+impl Drop for Gateway {
+    fn drop(&mut self) {
+        self.fetch.close();
     }
 }
 fn qualified_name(attribute: &Attribute) -> String {

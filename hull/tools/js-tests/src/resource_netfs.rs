@@ -8,6 +8,7 @@ struct Network {
     tickets: HashMap<u32, String>,
     requested: Vec<String>,
     referrers: Vec<(String, String)>,
+    posted: Vec<(String, String)>,
     discarded: Vec<String>,
     next: u32,
 }
@@ -50,6 +51,9 @@ pub fn requested() -> Vec<String> {
 pub fn requested_referrers() -> Vec<(String, String)> {
     NET.with(|n| n.lock().unwrap().referrers.clone())
 }
+pub fn posted() -> Vec<(String, String)> {
+    NET.with(|n| n.lock().unwrap().posted.clone())
+}
 pub fn active() -> usize {
     NET.with(|n| n.lock().unwrap().tickets.len())
 }
@@ -66,6 +70,14 @@ pub fn fetch_bytes_happy_eyeballs(url: &[u8]) -> Result<u32, i32> {
         n.tickets.insert(id, url);
         Ok(id)
     })
+}
+pub fn fetch_post_json_bytes(url: &[u8], body: &[u8], _bearer: Option<&[u8]>) -> Result<u32, i32> {
+    let body = std::str::from_utf8(body).map_err(|_| -1)?.to_owned();
+    let id = fetch_bytes_happy_eyeballs(url)?;
+    NET.with(|n| {
+        n.lock().unwrap().posted.push((String::from_utf8_lossy(url).into_owned(), body));
+    });
+    Ok(id)
 }
 pub fn fetch_bytes(url: &[u8]) -> Result<u32, i32> {
     fetch_bytes_happy_eyeballs(url)

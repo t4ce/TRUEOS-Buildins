@@ -166,16 +166,19 @@
         toJSON() { return {x:this.x, y:this.y, width:this.width, height:this.height, top:this.top, right:this.right, bottom:this.bottom, left:this.left}; }
         static fromRect(rect = {}) { return new DOMRect(rect.x, rect.y, rect.width, rect.height); }
     }
-    const scrollPositions = new WeakMap();
     function geometryRect(element) {
         if (state(element).type !== 1) throw new TypeError('Expected an Element');
         const rect = request('geometry', state(element).id);
         return rect === null ? null : new DOMRect(rect[0], rect[1], rect[2], rect[3]);
     }
-    function scrollPosition(element) {
-        let value = scrollPositions.get(element);
-        if (!value) { value = {left:0, top:0}; scrollPositions.set(element, value); }
-        return value;
+    const queuedScrolls = new Set();
+    function queueScrollEvent(element) {
+        if (queuedScrolls.has(element)) return;
+        queuedScrolls.add(element);
+        queueMicrotask(() => {
+            queuedScrolls.delete(element);
+            if (element.isConnected) dispatchTrusted(element, new Event('scroll'));
+        });
     }
     Object.defineProperties(Element.prototype, {
         getBoundingClientRect: {configurable:true, writable:true, value:function getBoundingClientRect() { return geometryRect(this) ?? new DOMRect(); }},
@@ -187,18 +190,24 @@
         clientHeight: {configurable:true, get() { const rect = geometryRect(this); return rect ? Math.round(rect.height) : 0; }},
         offsetWidth: {configurable:true, get() { const rect = geometryRect(this); return rect ? Math.round(rect.width) : 0; }},
         offsetHeight: {configurable:true, get() { const rect = geometryRect(this); return rect ? Math.round(rect.height) : 0; }},
-        scrollWidth: {configurable:true, get() { const rect = geometryRect(this); return rect ? Math.round(rect.width) : 0; }},
-        scrollHeight: {configurable:true, get() { const rect = geometryRect(this); return rect ? Math.round(rect.height) : 0; }},
+        scrollWidth: {configurable:true, get() {
+            const extent = request('scrollExtent', state(this).id);
+            if (extent) return Math.round(extent[0]);
+            const rect = geometryRect(this); return rect ? Math.round(rect.width) : 0;
+        }},
+        scrollHeight: {configurable:true, get() {
+            const extent = request('scrollExtent', state(this).id);
+            if (extent) return Math.round(extent[1]);
+            const rect = geometryRect(this); return rect ? Math.round(rect.height) : 0;
+        }},
         offsetLeft: {configurable:true, get() { const rect = geometryRect(this); return rect ? Math.round(rect.left) : 0; }},
         offsetTop: {configurable:true, get() { const rect = geometryRect(this); return rect ? Math.round(rect.top) : 0; }},
-        scrollLeft: {configurable:true, get() { return scrollPosition(this).left; }, set(value) {
-            const next = Number(value);
-            scrollPosition(this).left = Number.isFinite(next) && next > 0 ? next : 0;
-        }},
-        scrollTop: {configurable:true, get() { return scrollPosition(this).top; }, set(value) {
-            const next = Number(value);
-            scrollPosition(this).top = Number.isFinite(next) && next > 0 ? next : 0;
-        }},
+        scrollLeft: {configurable:true,
+            get() { return +request('scrollPosition', state(this).id, 'left') || 0; },
+            set(value) { request('scrollSet', state(this).id, 'left', Number(value) || 0); queueScrollEvent(this); }},
+        scrollTop: {configurable:true,
+            get() { return +request('scrollPosition', state(this).id, 'top') || 0; },
+            set(value) { request('scrollSet', state(this).id, 'top', Number(value) || 0); queueScrollEvent(this); }},
     });
     Object.defineProperties(Document.prototype, {
         elementFromPoint: {configurable:true, writable:true, value:function elementFromPoint(x, y) {
@@ -257,7 +266,8 @@
             createPattern(){ return null; },
             measureText(text) {
                 const size = parseFloat(`${this.font}`) || 10;
-                const width = `${text}`.length * size * 0.6;
+                // Hull's only font is the fixed 6:11 microfont.
+                const width = `${text}`.length * size * 6 / 11;
                 return {width, actualBoundingBoxAscent:size * 0.8, actualBoundingBoxDescent:size * 0.2, fontBoundingBoxAscent:size * 0.8, fontBoundingBoxDescent:size * 0.2};
             },
             getImageData(x, y, width, height) {

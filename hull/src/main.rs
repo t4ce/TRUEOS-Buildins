@@ -9,6 +9,7 @@ use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll, Waker};
 use alloc::collections::VecDeque;
+use hashbrown::HashMap;
 use trueos::ui4_scene::output_dimensions;
 use trueos::ui4_winit::{Damage, Error, MenuEntry, SceneTarget};
 use trueos::{logl, netfs, vshell};
@@ -84,6 +85,7 @@ struct Hull {
     ide_preview: Option<ide_preview::Watch>,
     html: Option<Vec<u8>>,
     document: Option<rp5::Document>,
+    document_scroll: HashMap<rp5::NodeId, (f32, f32)>,
     /// Parsed HTML waiting for its blocking stylesheets before scripts begin.
     /// This mirrors the browser ordering that lets an early DOM measurement see
     /// the page's authored CSS rather than a zero-sized unstyled tree.
@@ -748,6 +750,7 @@ impl Hull {
                 self.provider = None;
                 self.html = None;
                 self.document = None;
+                self.document_scroll.clear();
                 self.initial_document = None;
                 self.css = css::Css::default();
                 self.scripts = scripts::Scripts::default();
@@ -1188,6 +1191,16 @@ impl ApplicationHandler for Hull {
                 self.images.collect_favicon(&document, &self.page_url);
                 self.document = Some(document);
             }
+            if let Some(live) = javascript.take_live_document(self.generation) {
+                self.document = Some(live.document);
+                self.document_scroll = live.scroll;
+                self.css.refresh_inline(self.document.as_ref().unwrap());
+                self.images.collect_favicon(
+                    self.document.as_ref().unwrap(),
+                    &self.page_url,
+                );
+                self.layout_attempted = false;
+            }
         }
         self.poll_console(event_loop);
         self.poll_download_submission();
@@ -1251,10 +1264,11 @@ impl ApplicationHandler for Hull {
                 javascript.update_viewport(width, height);
             }
             let started = crate::execution::Instant::now();
-            let result = layout::compute_for_render(
+            let result = layout::compute_for_render_with_scroll(
                 self.document.as_ref().unwrap(),
                 &self.css,
                 self.viewport.extent(),
+                &self.document_scroll,
             )
             .map_err(|error| error.to_string())
             .and_then(|mut layout| {
@@ -1267,8 +1281,14 @@ impl ApplicationHandler for Hull {
                         started.elapsed().as_millis()
                     ),
                 );
+                let prior = (self.layout_generation == Some(self.generation))
+                    .then(|| self.viewport.offset())
+                    .unwrap_or((0.0, 0.0));
                 self.viewport
                     .set_document(layout.line_extent.0, layout.line_extent.1);
+                if prior != (0.0, 0.0) {
+                    self.viewport.scroll_by(prior.0 as f64, prior.1 as f64);
+                }
                 self.images.collect(
                     self.document.as_ref().unwrap(),
                     &self.page_url,
@@ -1327,13 +1347,17 @@ impl ApplicationHandler for Hull {
                         ),
                     );
                 }
-                self.snapshot.prepare(
-                    &self.page_url,
-                    core::mem::take(&mut layout.svg),
-                    self.javascript
-                        .as_ref()
-                        .map_or_else(|| "[]".into(), |js| js.storage_snapshot()),
-                );
+                if self.layout_generation != Some(self.generation) {
+                    self.snapshot.prepare(
+                        &self.page_url,
+                        core::mem::take(&mut layout.svg),
+                        self.javascript
+                            .as_ref()
+                            .map_or_else(|| "[]".into(), |js| js.storage_snapshot()),
+                    );
+                } else {
+                    layout.svg.clear();
+                }
                 self.layout_generation = Some(self.generation);
                 self.links = links::Links::new(
                     self.document.as_ref().unwrap(),

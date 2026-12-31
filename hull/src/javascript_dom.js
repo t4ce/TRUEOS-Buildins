@@ -108,9 +108,12 @@
         }
     }
     /* HULL_STYLE */
+    /* HULL_FETCH */
     class Element extends Node {
         get innerHTML() { return request('innerHTML',state(this).id); }
         set innerHTML(value) { request('innerHTML',state(this).id,value==null?'':string(value)); }
+        get innerText() { return innerTextOf(this); }
+        set innerText(value) { this.textContent=value==null?'':string(value); }
         get children() {
             const s=state(this);
             if(!s.elementChildren)s.elementChildren=new HTMLCollection(token,s.id,'',true);

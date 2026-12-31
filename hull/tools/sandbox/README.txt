@@ -117,7 +117,8 @@ process additionally has a 30 s host
 timeout, 15 s CPU limit, 1 GiB address-space limit and 64 MiB per-file limit on POSIX.
 These are practical exploration limits, not a general OS security boundary.
 There is no general-purpose guest fetch/XHR, filesystem, shell or process
-API. Imports request host-managed HTTPS JavaScript sources; replay fulfills them
+API. Window pages may call same-origin `fetch` for GET and JSON POST through
+the captured resource tickets. Imports request host-managed HTTPS JavaScript sources; replay fulfills them
 only from captured files and never contacts the live CDN.
 
 URL and URLSearchParams are available in inline scripts and loaded modules,

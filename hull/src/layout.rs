@@ -67,6 +67,32 @@ pub(super) struct Export {
     pub node_rects: Vec<Option<[f32; 4]>>,
     /// Latest finite animation completion on the retained document timeline.
     pub animation_end_ms: Option<f32>,
+    computed_styles: Vec<ComputedStyle>,
+    scroll_extents: Vec<[f32; 2]>,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct ComputedStyle {
+    values: Vec<(String, String)>,
+}
+
+impl ComputedStyle {
+    pub(super) fn get(&self, name: &str) -> Option<&str> {
+        self.values
+            .iter()
+            .find(|(property, _)| property == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    pub(super) fn names(&self) -> impl Iterator<Item = &str> {
+        self.values.iter().map(|(name, _)| name.as_str())
+    }
+}
+
+pub(super) struct Geometry {
+    pub rects: Vec<Option<[f32; 4]>>,
+    pub styles: Vec<ComputedStyle>,
+    pub scroll_extents: Vec<[f32; 2]>,
 }
 
 /// One uniform native line loop per diagnostic element bounding box.
@@ -166,7 +192,15 @@ pub(super) fn compute(
     css: &Css,
     viewport: (u32, u32),
 ) -> Result<Export, LayoutError> {
-    export(document, css, viewport, true, f32::INFINITY)
+    export(
+        document,
+        css,
+        viewport,
+        true,
+        false,
+        f32::INFINITY,
+        &HashMap::new(),
+    )
 }
 
 /// Render path: skips the diagnostic JSON, which only the host sandbox reads.
@@ -175,7 +209,24 @@ pub(super) fn compute_for_render(
     css: &Css,
     viewport: (u32, u32),
 ) -> Result<Export, LayoutError> {
-    export(document, css, viewport, false, css.animation_time_ms())
+    compute_for_render_with_scroll(document, css, viewport, &HashMap::new())
+}
+
+pub(super) fn compute_for_render_with_scroll(
+    document: &Document,
+    css: &Css,
+    viewport: (u32, u32),
+    scroll: &HashMap<HtmlId, (f32, f32)>,
+) -> Result<Export, LayoutError> {
+    export(
+        document,
+        css,
+        viewport,
+        false,
+        false,
+        css.animation_time_ms(),
+        scroll,
+    )
 }
 
 /// Geometry bridge: lay out the live page tree without producing artifacts.
@@ -183,8 +234,14 @@ pub(super) fn compute_geometry(
     document: &Document,
     css: &Css,
     viewport: (u32, u32),
-) -> Result<Vec<Option<[f32; 4]>>, LayoutError> {
-    export(document, css, viewport, false, css.animation_time_ms()).map(|export| export.node_rects)
+    scroll: &HashMap<HtmlId, (f32, f32)>,
+) -> Result<Geometry, LayoutError> {
+    export(document, css, viewport, false, true, css.animation_time_ms(), scroll)
+        .map(|export| Geometry {
+            rects: export.node_rects,
+            styles: export.computed_styles,
+            scroll_extents: export.scroll_extents,
+        })
 }
 
 #[cfg(test)]
@@ -194,7 +251,15 @@ pub(super) fn compute_at(
     viewport: (u32, u32),
     animation_time_ms: f32,
 ) -> Result<Export, LayoutError> {
-    export(document, css, viewport, false, animation_time_ms)
+    export(
+        document,
+        css,
+        viewport,
+        false,
+        false,
+        animation_time_ms,
+        &HashMap::new(),
+    )
 }
 
 fn export(
@@ -202,7 +267,9 @@ fn export(
     css: &Css,
     viewport: (u32, u32),
     diagnostics: bool,
+    include_computed: bool,
     animation_time_ms: f32,
+    scroll: &HashMap<HtmlId, (f32, f32)>,
 ) -> Result<Export, LayoutError> {
     let started = crate::execution::Instant::now();
     let mut phase_started = started;
@@ -640,6 +707,28 @@ fn export(
         &resolve_calc,
     )?;
     phase("taffy");
+    let scroll_extents = if include_computed {
+        (0..document.nodes.len())
+            .map(|id| {
+                let clipped = styles[id].overflow.x != Overflow::Visible
+                    || styles[id].overflow.y != Overflow::Visible;
+                if !clipped {
+                    return [0.0, 0.0];
+                }
+                let Some(&tid) = ids[id].first() else {
+                    return [0.0, 0.0];
+                };
+                taffy_subtree_bounds(&tree, tid, &owners, &styles)
+                    .map(|[_, _, width, height]| [
+                        project_extent(width),
+                        project_extent(height),
+                    ])
+                    .unwrap_or([0.0, 0.0])
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut fragments: Vec<Vec<BoxRect>> = vec![vec![]; document.nodes.len()];
     let mut text_svg = String::new();
     let mut text_runs = Vec::new();
@@ -899,14 +988,29 @@ fn export(
                         ],
                     ),
                 );
+                let (scroll_x, scroll_y) = if styles[id].overflow.x != Overflow::Visible
+                    || styles[id].overflow.y != Overflow::Visible
+                {
+                    scroll.get(&id).copied().unwrap_or((0.0, 0.0))
+                } else {
+                    (0.0, 0.0)
+                };
+                pending.extend(
+                    tree.children(tid)?
+                        .into_iter()
+                        .rev()
+                        .map(|child| (child, left - scroll_x, top - scroll_y, child_clip)),
+                );
             }
         }
-        pending.extend(
-            tree.children(tid)?
-                .into_iter()
-                .rev()
-                .map(|child| (child, left, top, child_clip)),
-        );
+        if !owners.contains_key(&tid) {
+            pending.extend(
+                tree.children(tid)?
+                    .into_iter()
+                    .rev()
+                    .map(|child| (child, left, top, child_clip)),
+            );
+        }
     }
     let node_rects = fragments
         .iter()
@@ -915,6 +1019,130 @@ fn export(
                 .map(|rect| [rect.left, rect.top, rect.width, rect.height])
         })
         .collect();
+    let computed_styles = if include_computed {
+        (0..document.nodes.len())
+            .map(|id| {
+                let mut style = ComputedStyle::default();
+                if document.element(id).is_some() {
+                    let resolved = &styles[id];
+                    let metrics = text_metrics[id];
+                    style.values.push((
+                        "display".into(),
+                        if inline[id] && resolved.display == Display::Block {
+                            "inline".into()
+                        } else {
+                            css_display(resolved.display).into()
+                        },
+                    ));
+                    style.values.push((
+                        "position".into(),
+                        css_position(resolved.position).into(),
+                    ));
+                    style.values.push((
+                        "box-sizing".into(),
+                        match resolved.box_sizing {
+                            BoxSizing::BorderBox => "border-box",
+                            BoxSizing::ContentBox => "content-box",
+                        }
+                        .into(),
+                    ));
+                    let overflow_x = css_overflow_value(resolved.overflow.x);
+                    let overflow_y = css_overflow_value(resolved.overflow.y);
+                    style
+                        .values
+                        .push(("overflow-x".into(), overflow_x.into()));
+                    style
+                        .values
+                        .push(("overflow-y".into(), overflow_y.into()));
+                    style.values.push((
+                        "overflow".into(),
+                        if overflow_x == overflow_y {
+                            overflow_x.into()
+                        } else {
+                            format!("{overflow_x} {overflow_y}")
+                        },
+                    ));
+                    style
+                        .values
+                        .push(("color".into(), css_color(metrics.paint_color(metrics.color))));
+                    style.values.push((
+                        "background-color".into(),
+                        css_color(metrics.paint_color(metrics.background)),
+                    ));
+                    style.values.push((
+                        "visibility".into(),
+                        if metrics.visibility_hidden {
+                            "hidden".into()
+                        } else {
+                            "visible".into()
+                        },
+                    ));
+                    style
+                        .values
+                        .push(("opacity".into(), css_number(metrics.opacity)));
+                    style
+                        .values
+                        .push(("font-size".into(), css_px(metrics.font_size)));
+                    style.values.push((
+                        "line-height".into(),
+                        css_px(metrics.line_height.used(metrics.font_size)),
+                    ));
+                    style
+                        .values
+                        .push(("font-family".into(), "monospace".into()));
+                    style
+                        .values
+                        .push(("font-style".into(), "normal".into()));
+                    style
+                        .values
+                        .push(("font-variant".into(), "normal".into()));
+                    style
+                        .values
+                        .push(("font-weight".into(), "normal".into()));
+                    style
+                        .values
+                        .push(("direction".into(), "ltr".into()));
+                    style.values.push((
+                        "text-align".into(),
+                        match metrics.align {
+                            TextAlignMetric::Start => "start",
+                            TextAlignMetric::Center => "center",
+                            TextAlignMetric::End => "end",
+                        }
+                        .into(),
+                    ));
+                    if let Some(rect) = BoxRect::bounds(&fragments[id]) {
+                        style
+                            .values
+                            .push(("width".into(), css_px(rect.width)));
+                        style
+                            .values
+                            .push(("height".into(), css_px(rect.height)));
+                    }
+                    if let Some(&tid) = ids[id].first()
+                        && let Ok(layout) = tree.layout(tid)
+                    {
+                        for (name, value) in [
+                            ("padding-top", layout.padding.top),
+                            ("padding-right", layout.padding.right),
+                            ("padding-bottom", layout.padding.bottom),
+                            ("padding-left", layout.padding.left),
+                            ("border-top-width", layout.border.top),
+                            ("border-right-width", layout.border.right),
+                            ("border-bottom-width", layout.border.bottom),
+                            ("border-left-width", layout.border.left),
+                        ] {
+                            style.values.push((name.into(), css_px(value)));
+                        }
+                    }
+                    style.values.extend(variables[id].entries());
+                }
+                style
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     phase("text-svg");
     let mut rows = Vec::new();
     let mut rectangles = Vec::new();
@@ -1133,6 +1361,8 @@ fn export(
         select_boxes,
         node_rects,
         animation_end_ms,
+        computed_styles,
+        scroll_extents,
     })
 }
 
@@ -1802,6 +2032,60 @@ fn css_overflow(value: lightningcss::properties::overflow::OverflowKeyword) -> O
         OverflowKeyword::Hidden => Overflow::Hidden,
         OverflowKeyword::Clip => Overflow::Clip,
         OverflowKeyword::Scroll | OverflowKeyword::Auto => Overflow::Scroll,
+    }
+}
+
+fn css_display(value: Display) -> &'static str {
+    match value {
+        Display::Block | Display::FlowRoot => "block",
+        Display::Flex => "flex",
+        Display::Grid => "grid",
+        Display::None => "none",
+    }
+}
+
+fn css_position(value: Position) -> &'static str {
+    match value {
+        Position::Static => "static",
+        Position::Relative => "relative",
+        Position::Absolute => "absolute",
+        Position::Fixed => "fixed",
+        Position::Sticky => "sticky",
+    }
+}
+
+fn css_overflow_value(value: Overflow) -> &'static str {
+    match value {
+        Overflow::Visible => "visible",
+        Overflow::Hidden => "hidden",
+        Overflow::Clip => "clip",
+        Overflow::Scroll => "auto",
+    }
+}
+
+fn css_number(value: f32) -> String {
+    if !value.is_finite() {
+        return "0".into();
+    }
+    let mut value = format!("{value:.3}");
+    while value.ends_with('0') {
+        value.pop();
+    }
+    if value.ends_with('.') {
+        value.pop();
+    }
+    value
+}
+
+fn css_px(value: f32) -> String {
+    format!("{}px", css_number(value))
+}
+
+fn css_color([red, green, blue, alpha]: [u8; 4]) -> String {
+    if alpha == 255 {
+        format!("rgb({red}, {green}, {blue})")
+    } else {
+        format!("rgba({red}, {green}, {blue}, {})", css_number(f32::from(alpha) / 255.0))
     }
 }
 
@@ -2761,6 +3045,45 @@ struct BoxRect {
     top: f32,
     width: f32,
     height: f32,
+}
+
+fn taffy_subtree_bounds(
+    tree: &TaffyTree<TextMeasureContext>,
+    tid: NodeId,
+    owners: &HashMap<NodeId, HtmlId>,
+    styles: &[Style],
+) -> Option<[f32; 4]> {
+    let layout = tree.unrounded_layout(tid);
+    let mut bounds = [
+        0.0,
+        0.0,
+        project_extent(layout.size.width),
+        project_extent(layout.size.height),
+    ];
+    for child in tree.children(tid).ok()? {
+        let child_layout = tree.unrounded_layout(child);
+        let nested_clip = owners.get(&child).is_some_and(|&id| {
+            styles[id].overflow.x != Overflow::Visible
+                || styles[id].overflow.y != Overflow::Visible
+        });
+        let [left, top, width, height] = if nested_clip {
+            [
+                0.0,
+                0.0,
+                project_extent(child_layout.size.width),
+                project_extent(child_layout.size.height),
+            ]
+        } else {
+            taffy_subtree_bounds(tree, child, owners, styles)?
+        };
+        let left = project_position(child_layout.location.x) + left;
+        let top = project_position(child_layout.location.y) + top;
+        let right = bounds[2].max(left + width);
+        let bottom = bounds[3].max(top + height);
+        bounds[2] = project_extent(right);
+        bounds[3] = project_extent(bottom);
+    }
+    Some(bounds)
 }
 impl BoxRect {
     fn json(&self) -> serde_json::Value {

@@ -115,8 +115,8 @@ fn window_aliases_the_page_global_and_reads_live_content_dimensions() {
         window.businessState={value:42};
         if(globalThis.businessState.value!==42||self.businessState!==businessState)throw Error('global writes');
         if(innerWidth!==1280||innerHeight!==752||devicePixelRatio!==1)throw Error('viewport environment');
-        if(typeof matchMedia!=='function'||typeof ResizeObserver!=='function')throw Error('window environment bridge');
-        for(const name of ['outerWidth','outerHeight','screen','screenX','screenY','closed','fetch','XMLHttpRequest','setTimeout','require','process','std','os','__hullDom']) {
+        if(typeof matchMedia!=='function'||typeof ResizeObserver!=='function'||typeof getComputedStyle!=='function'||typeof fetch!=='function'||typeof Response!=='function')throw Error('window environment bridge');
+        for(const name of ['outerWidth','outerHeight','screen','screenX','screenY','closed','XMLHttpRequest','setTimeout','require','process','std','os','__hullDom']) {
             if(typeof window[name]!=='undefined')throw Error('unsupported capability exposed: '+name);
         }
         if(typeof document.hasFocus!=='undefined')throw Error('stubbed focus exposed');
@@ -211,8 +211,9 @@ fn viewport_updates_drive_media_queries_and_resize_observers_from_one_state() {
 #[test]
 fn geometry_bridge_lays_out_live_dom_and_resize_observer_uses_target_box() {
     let document = rp5::parse(
-        r#"<style>#box { width: 300px; height: 120px; margin-left: 40px; margin-top: 20px; }</style>
-        <div id="box"></div>
+        r#"<style>#box { box-sizing: border-box; width: 300px; height: 120px; margin-left: 40px; margin-top: 20px; padding: 10px 12px; --tone: blue; } #scroll { width: 100px; height: 40px; overflow: hidden; } #long { height: 200px; }</style>
+        <div id="box">hello <span>world</span><div>next</div></div>
+        <div id="scroll"><div id="long"></div></div>
         <script>
             window.box = document.getElementById('box');
             new ResizeObserver(entries => {
@@ -263,8 +264,16 @@ fn geometry_bridge_lays_out_live_dom_and_resize_observer_uses_target_box() {
             if (Math.round(rect.left) !== 40 || Math.round(rect.top) !== 20 || Math.round(rect.width) !== 300 || Math.round(rect.height) !== 120)
                 throw Error(`rect ${rect.left},${rect.top},${rect.width},${rect.height}`);
             if (box.clientWidth !== 300 || box.offsetHeight !== 120) throw Error('dimensions');
-            box.scrollTop = 25;
-            if (box.scrollTop !== 25) throw Error('scrollTop');
+            const computed = getComputedStyle(box);
+            if (computed.width !== '300px' || computed.height !== '120px' || computed.paddingTop !== '10px' ||
+                computed.paddingLeft !== '12px' || computed.display !== 'block' ||
+                computed.getPropertyValue('--tone') !== 'blue') throw Error('computed style');
+            if (box.innerText.trim() !== 'hello world\nnext') throw Error('innerText ' + JSON.stringify(box.innerText));
+            const scroller = document.getElementById('scroll'), long = document.getElementById('long');
+            if (scroller.scrollHeight < 199) throw Error('scrollHeight ' + scroller.scrollHeight);
+            const before = long.getBoundingClientRect().top;
+            scroller.scrollTop = 50;
+            if (scroller.scrollTop !== 50 || Math.round(long.getBoundingClientRect().top) !== Math.round(before - 50)) throw Error('scroll offset');
             box.style.height = '150px';
             if (Math.round(box.getBoundingClientRect().height) !== 150) throw Error('geometry invalidation');
             "#
@@ -286,6 +295,41 @@ fn geometry_bridge_lays_out_live_dom_and_resize_observer_uses_target_box() {
         std::thread::sleep(Duration::from_millis(2));
     }
     assert!(checked, "geometry check did not run");
+}
+
+#[test]
+fn post_initial_dom_mutations_and_scroll_offsets_publish_for_repaint() {
+    let mut runtime = Runtime::start().unwrap();
+    runtime.update_viewport(800, 600);
+    begin(
+        &mut runtime,
+        411,
+        "<p id='live'>before</p><script>globalThis.node=document.getElementById('live')</script>",
+    );
+    let (_, reports) = snapshot(&mut runtime, 411);
+    assert_success(&reports);
+    runtime
+        .execute_pasted(
+            "node.textContent='after';node.style.overflow='hidden';node.scrollTop=37"
+                .into(),
+        )
+        .unwrap();
+    let started = Instant::now();
+    let mut live = None;
+    while started.elapsed() < Duration::from_secs(1) {
+        runtime.poll();
+        live = runtime.take_live_document(411);
+        if live.is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let live = live.expect("post-initial mutation did not publish");
+    let node = (0..live.document.nodes.len())
+        .find(|&id| live.document.name(id) == "p")
+        .unwrap();
+    assert_eq!(live.document.text_content(node), "after");
+    assert_eq!(live.scroll.get(&node), Some(&(0.0, 37.0)));
 }
 
 #[test]

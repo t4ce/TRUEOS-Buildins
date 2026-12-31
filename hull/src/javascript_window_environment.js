@@ -59,6 +59,18 @@ function resizeEntry(target, rect, ratio) {
 }
 
 if (eventWindow !== null) {
+    for (const [name, value] of [['fetch', fetchResource], ['Response', Response]]) {
+        Object.defineProperty(eventWindow, name, {
+            value,
+            writable: true,
+            configurable: true,
+        });
+    }
+    Object.defineProperty(eventWindow, 'getComputedStyle', {
+        value: getComputedStyle,
+        writable: true,
+        configurable: true,
+    });
     class MediaQueryList extends EventTarget {
         constructor(query) {
             if (!new.target) throw new TypeError('MediaQueryList requires new');

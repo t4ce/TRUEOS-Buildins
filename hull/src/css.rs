@@ -141,6 +141,39 @@ impl CssSnapshot {
 }
 
 impl Css {
+    /// Replace only the live inline-style inputs. Frozen author stylesheets and
+    /// their prepared selector index remain shared across repaint revisions.
+    pub fn refresh_inline(&mut self, document: &rp5::Document) {
+        self.attributes.clear();
+        self.inline_by_node.clear();
+        let mut bytes = 0usize;
+        for node in 0..document.nodes.len() {
+            let Some((_, _, attributes)) = document.element(node) else {
+                continue;
+            };
+            let Some(code) = attributes
+                .iter()
+                .find(|attribute| attribute.namespace.is_none() && attribute.name == "style")
+                .map(|attribute| attribute.value.as_str())
+            else {
+                continue;
+            };
+            if bytes.saturating_add(code.len()) > MAX_CSS_BYTES {
+                break;
+            }
+            bytes += code.len();
+            if let Ok(style) = StyleAttribute::parse(
+                code,
+                ParserOptions {
+                    error_recovery: true,
+                    ..ParserOptions::default()
+                },
+            ) {
+                self.add_attribute(node, style.into_owned());
+            }
+        }
+    }
+
     pub fn parse_document(&mut self, document: &rp5::Document, page_url: &str) {
         self.started = Some(Instant::now());
         let Ok(mut base) = Url::parse(page_url) else {

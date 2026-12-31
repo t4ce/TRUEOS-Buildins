@@ -28,8 +28,9 @@ this without dereferencing synthetic addresses.
 
 After rp5 completes an HTML parse, Hull admits its collected inline JavaScript
 after the page's blocking stylesheets have supplied their layout view. External
-script references use the bounded
-host resource loader; there is no guest fetch or filesystem API. Navigation drops the context,
+script references use the bounded host resource loader. Page `fetch` is
+restricted separately to the page's own HTTP(S) origin, with no filesystem API.
+Navigation drops the context,
 document wrappers, Promise jobs, listeners, queued input and queued pastes.
 Closing Hull signals cooperative shutdown without waiting on the UI thread. The lower-level `replace_page` path remains inert
 for navigation reset and explicit-execution fixtures.
@@ -55,12 +56,13 @@ before the next source (at most sixteen jobs per batch). There are two bounds:
   budget. Capturing the SVG does not discard the actor or its live DOM.
 
 When admitted work finishes or a bound is reached, Hull clones the current
-document once for layout. CSS is collected again from that frozen clone, so
+document for the first layout. CSS is collected again from that snapshot, so
 stylesheet links inserted by page code and admitted
 text, attribute and authored style changes participate in the first frame and
-saved layout SVG. Later mutations affect the live script-visible document only:
-they do not request layout, redraw, update native hit boxes or rewrite the SVG.
-Native button hover and scrolling continue to operate on the rendered snapshot.
+saved layout SVG. Later committed DOM, inline-style or scroll changes publish a
+coalesced revision to the UI thread, refresh inline declarations, rebuild the
+layout/hit boxes and repaint the retained O1UI5 scene. The saved diagnostic SVG
+remains the initial frame. Sandbox replay still exports that first frame only.
 Link `:hover` text colors are evaluated during layout and selected from the
 UI4 cursor hit target when the retained scene is rebuilt, without reflow or
 JavaScript. Other hover properties and dynamic pseudo-classes are not admitted.
@@ -217,9 +219,14 @@ common mouse, pointer, keyboard, focus, input, wheel, drag and clipboard event
 classes are JavaScript constructors over the existing Event target; trusted
 input translation remains a separate bridge. `getBoundingClientRect` and element
 dimensions read an actor-local Taffy layout built from the frozen CSS snapshot
-and the current live inline styles. `scrollTop`/`scrollLeft` retain page-managed
-state, while overflow clips contribute to paint and document extent;
-`getComputedStyle` is not yet bridged.
+and the current live inline styles. `getComputedStyle` reads the resolved
+display, sizing, spacing, color, typography, overflow and custom properties from
+that same layout pass; pseudo-element styles are rejected explicitly.
+`innerText` uses those computed display values for block/visibility-aware text.
+`scrollTop`/`scrollLeft` are native geometry state: descendants move by the
+scroll offset, clipped paint stays bounded by the container, and
+`scrollWidth`/`scrollHeight` come from the laid-out subtree. Overflow clips
+contribute to paint and document extent.
 
 Native jQuery accepts `$(function ($) { ... })` and `$(document).ready(fn)`.
 Callbacks use the existing DOM-ready signal, run asynchronously in Promise jobs,
@@ -386,9 +393,26 @@ property names retain their case and use setProperty/getPropertyValue.
 
 Fields share the existing DOM byte quotas, plus a 4,096-distinct-field allowance
 per navigation and 256 declarations per inline block. Navigation resets that
-accounting;
-clones are separate nodes. Accepted changes before the initial snapshot reach
-layout/SVG. Later live changes do not trigger another layout or rewrite the SVG.
+accounting; clones are separate nodes. Accepted changes before the initial
+snapshot reach the first layout/SVG. Later inline changes trigger a live layout
+and O1UI5 repaint without rewriting the diagnostic snapshot.
+
+## Same-origin page fetch
+
+Window-backed pages expose `fetch()` and `Response` for URLs resolved against
+`document.baseURI`. Rust validates scheme, host and effective port before any
+network operation, so relative paths on the page origin work while cross-origin,
+credential-bearing and non-HTTP(S) targets fail with `SecurityError`. GET reads a
+text or JSON response through Hull's asynchronous `netfs` ticket lane. POST is
+admitted for JSON strings through the native JSON POST ticket and covers the
+Monaco document save path.
+
+Responses expose `ok`, `status`, `statusText`, `url`, `headers.get('content-type')`,
+`text()` and `json()`. Bodies are capped at 1 MiB in each direction; a page has
+eight concurrent tickets and a 64-request navigation budget. Pending tickets are
+polled by actor-owned timers, cancel after 30 seconds and are discarded on
+completion, cancellation, navigation or realm teardown. Arbitrary methods,
+streaming bodies, cookies and cross-origin access remain closed.
 
 ## Separate video playback
 

@@ -40,6 +40,19 @@ pub mod netfs {
             Ok(id)
         })
     }
+    pub fn fetch_post_json_bytes(url: &[u8], _body: &[u8], _bearer: Option<&[u8]>) -> Result<u32, i32> {
+        fetch_bytes(url)
+    }
+    pub fn fetch_bytes_final_url(id: u32) -> Result<String, i32> {
+        NET.with(|net| {
+            net.borrow()
+                .requests
+                .iter()
+                .find(|(operation, _, _)| *operation == id)
+                .map(|(_, url, _)| url.clone())
+                .ok_or(-8)
+        })
+    }
     pub fn fetch_bytes_result_len(id: u32) -> Result<usize, i32> {
         NET.with(|net| {
             net.borrow()
@@ -244,6 +257,37 @@ mod tests {
             "html,body{margin:0;height:100%;overflow:hidden}.monaco{width:1280px;height:600px}.guard{width:100%;height:100%;overflow:hidden}.lines{position:absolute;overflow:hidden}",
         );
         assert_eq!(output.line_extent, (1280, 720));
+    }
+
+    #[test]
+    fn live_inline_styles_refresh_without_reparsing_frozen_stylesheets() {
+        let mut document = rp5::parse("<style>.box{display:block}</style><div id=box class=box></div>");
+        let mut css = css::Css::default();
+        css.parse_document(&document, "https://fixture.test/");
+        css.freeze();
+        let node = document
+            .nodes
+            .iter()
+            .enumerate()
+            .find(|(id, _)| document.name(*id) == "div")
+            .unwrap()
+            .0;
+        let first = layout::compute(&document, &css, (1280, 720)).unwrap();
+        assert_eq!(first.node_rects[node].unwrap()[2], 1280.0);
+
+        let rp5::NodeKind::Element { attrs, .. } = &mut document.nodes[node].kind else {
+            unreachable!()
+        };
+        attrs.push(rp5::Attribute {
+            name: "style".into(),
+            value: "width:240px;height:40px".into(),
+            namespace: None,
+            prefix: None,
+        });
+        css.refresh_inline(&document);
+        let second = layout::compute(&document, &css, (1280, 720)).unwrap();
+        assert_eq!(second.node_rects[node].unwrap()[2], 240.0);
+        assert_eq!(second.node_rects[node].unwrap()[3], 40.0);
     }
 
     #[test]

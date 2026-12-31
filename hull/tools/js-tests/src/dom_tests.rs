@@ -234,7 +234,8 @@ fn boilerplate_helpers_cover_monaco_event_tree_css_escape_and_canvas_probes() {
         const canvas = document.createElement('canvas');
         const context = canvas.getContext('2d');
         if (!context || context !== canvas.getContext('2d') || context.canvas !== canvas) throw Error('canvas context');
-        if (context.measureText('hello').width <= 0 || canvas.getContext('webgl') !== null || parent.getContext('2d') !== null) throw Error('canvas probe');
+        context.font='11px monospace';
+        if (Math.abs(context.measureText('hello').width - 30) > 0.001 || canvas.getContext('webgl') !== null || parent.getContext('2d') !== null) throw Error('canvas probe');
     "#,
     );
 }

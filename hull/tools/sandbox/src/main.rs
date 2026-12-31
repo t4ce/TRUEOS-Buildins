@@ -147,6 +147,10 @@ pub mod netfs {
     pub fn fetch_bytes_happy_eyeballs(url: &[u8]) -> Result<u32, i32> {
         fetch_bytes(url)
     }
+    pub fn fetch_post_json_bytes(url: &[u8], body: &[u8], _bearer: Option<&[u8]>) -> Result<u32, i32> {
+        serde_json::from_slice::<Value>(body).map_err(|_| -4)?;
+        fetch_bytes(url)
+    }
     pub fn fetch_bytes_with_referrer(url: &[u8], _referrer: &[u8]) -> Result<u32, i32> {
         // Offline replay uses captured response bodies and opens no socket.
         fetch_bytes(url)

@@ -116,6 +116,11 @@ properties, cssText/attribute/jQuery replacements, invalid values/priorities,
 quota rejection and navigation reset. Sandbox fixtures
 check that the accepted style reaches the first diagnostic SVG.
 
+Window geometry fixtures query computed style, layout-aware innerText,
+target-specific scroll extents and post-initial document publication. Fetch
+fixtures use the asynchronous network-ticket facade to check same-origin GET,
+JSON POST, response consumption, origin rejection and ticket teardown.
+
 Both timeout and interval pairs share native actor deadlines, IDs and cancellation.
 Interval fixtures verify automatic repeat/rearm, callback arguments/context,
 Promise checkpoints, cross-kind clears and recovery after a callback exception.
