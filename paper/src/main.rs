@@ -451,8 +451,11 @@ struct GlyphSlot {
     height: u32,
 }
 fn glyph_pixels(scale: u32, ch: char) -> Result<Vec<u8>, i32> {
-    let path = format!("vFile:microfont-grid/{scale}/{:x}", ch as u32);
-    trueos::async_fs::block_on(trueos::async_fs::read_file(path.as_bytes()))
+    if !(1..=8).contains(&scale) { return Err(trueos::async_fs::ERR_IO); }
+    let (_, height) = trueos::ui4_scene::physical_extent(5 * scale, 5 * scale)
+        .map_err(|_| trueos::async_fs::ERR_IO)?;
+    let em_10mm = trueos::ui4_scene::physical_extent(10, 10).ok().map(|(_, height)| height);
+    trueos::font::grid_glyph(ch, height, em_10mm).map_err(|_| trueos::async_fs::ERR_IO)
 }
 
 fn outline_quad(rect: outline::Rect, viewport: (u32, u32), color: u32) -> Option<SpriteQuad> {

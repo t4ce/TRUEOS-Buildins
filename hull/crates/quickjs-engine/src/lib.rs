@@ -310,7 +310,7 @@ pub struct Engine {
     interrupt: Box<InterruptState>,
     limits: Limits,
     budget_remaining: Cell<Option<Duration>>,
-    host: Option<Box<HostState>>,
+    hosts: Vec<Box<HostState>>,
     modules: Option<Box<ModuleState>>,
     _local_owner: PhantomData<Rc<()>>,
 }
@@ -340,7 +340,7 @@ impl Engine {
             interrupt: state,
             limits,
             budget_remaining: Cell::new(None),
-            host: None,
+            hosts: Vec::new(),
             modules: None,
             _local_owner: PhantomData,
         })
@@ -379,8 +379,8 @@ impl Engine {
         global_name: &str,
         handler: impl FnMut(&[u8]) -> Result<Vec<u8>, String> + 'static,
     ) -> Result<(), String> {
-        if self.host.is_some() {
-            return Err("host handler is already installed".into());
+        if self.hosts.len() >= 8 {
+            return Err("host handler quota exceeded".into());
         }
         let name =
             CString::new(global_name).map_err(|_| "host handler name contains a NUL byte")?;
@@ -400,7 +400,7 @@ impl Engine {
             )
         };
         if status >= 0 {
-            self.host = Some(state);
+            self.hosts.push(state);
         }
         self.finish_call(started, status)
     }

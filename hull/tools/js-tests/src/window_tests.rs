@@ -104,6 +104,99 @@ fn assert_success(reports: &[Report]) {
     }
 }
 
+fn deliver_click(runtime: &mut Runtime, x: f64, y: f64) {
+    use crate::javascript::EnqueueResult;
+    use serde_json::json;
+    let records = [
+        json!({"kind":"__hull_dom_pointermove","window_id":1,"x":x,"y":y,"pointer_id":7,"pointer_type":"mouse","primary":true}),
+        json!({"kind":"__hull_dom_pointerdown","window_id":1,"x":x,"y":y,"button":0,"pointer_id":7}),
+        json!({"kind":"__hull_dom_pointerup","window_id":1,"x":x,"y":y,"button":0,"pointer_id":7}),
+    ];
+    for record in &records {
+        assert!(matches!(runtime.enqueue_input(1, record.clone()), EnqueueResult::Accepted));
+    }
+    let started = Instant::now();
+    let mut delivered = 0;
+    while started.elapsed() < Duration::from_secs(2) && delivered < records.len() {
+        for report in runtime.poll() {
+            if let Report::Input { result, .. } = report {
+                assert!(result.is_ok(), "{result:?}");
+                delivered += 1;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(delivered, records.len());
+}
+
+fn evaluate_pasted(runtime: &mut Runtime, source: &str) {
+    runtime.execute_pasted(source.into()).unwrap();
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(2) {
+        for report in runtime.poll() {
+            if let Report::Pasted { result, .. } = report {
+                result.unwrap();
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    panic!("pasted evaluation did not complete");
+}
+
+#[test]
+fn trusted_summary_clicks_toggle_details_without_stealing_nested_control_clicks() {
+    let document = rp5::parse(
+        r#"<style>
+            body { margin: 0; }
+            #folder { width: 240px; }
+            #toggle { display: block; width: 240px; height: 40px; }
+            #control { display: block; width: 60px; height: 40px; }
+        </style>
+        <details id="folder"><summary id="toggle"><button id="control">x</button>Folder</summary><p>contents</p></details>
+        <script>
+            globalThis.actions=[];
+            document.getElementById('toggle').addEventListener('click',e=>actions.push(e.currentTarget.id+':'+e.isTrusted));
+            document.getElementById('control').addEventListener('click',e=>actions.push('control:'+e.isTrusted));
+        </script>"#,
+    );
+    let mut scripts = Scripts::default();
+    scripts.extract(&document, "https://fixture.test/details");
+    let mut runtime = Runtime::start().unwrap();
+    runtime.update_viewport(800, 600);
+    runtime.begin_page(1, "https://fixture.test/details", scripts.sources, document);
+    let started = Instant::now();
+    let frozen = loop {
+        runtime.poll();
+        if let Some(document) = runtime.take_initial_document(1) {
+            break document;
+        }
+        assert!(started.elapsed() < Duration::from_secs(2));
+        std::thread::yield_now();
+    };
+    let mut css = crate::css::Css::default();
+    css.parse_document(&frozen, "https://fixture.test/details");
+    css.freeze();
+    runtime.set_css_snapshot(css.snapshot(1));
+    deliver_click(&mut runtime, 100.0, 20.0);
+    evaluate_pasted(
+        &mut runtime,
+        "if(!document.getElementById('folder').open||actions.join(',')!=='toggle:true')throw Error(JSON.stringify(actions));",
+    );
+
+    deliver_click(&mut runtime, 20.0, 20.0);
+    evaluate_pasted(
+        &mut runtime,
+        "if(!document.getElementById('folder').open||actions.join(',')!=='toggle:true,control:true,toggle:true')throw Error(JSON.stringify(actions));",
+    );
+
+    deliver_click(&mut runtime, 100.0, 20.0);
+    evaluate_pasted(
+        &mut runtime,
+        "if(document.getElementById('folder').open||actions.join(',')!=='toggle:true,control:true,toggle:true,toggle:true')throw Error(JSON.stringify(actions));",
+    );
+}
+
 #[test]
 fn window_aliases_the_page_global_and_reads_live_content_dimensions() {
     let (mut engine, metrics) = fixture();

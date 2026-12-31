@@ -25,6 +25,7 @@ pub use v::collections;
 pub use v::env;
 pub use v::varchive as archive;
 pub use v::vclock as clock;
+pub use v::vfont as font;
 pub use v::vfs_async as async_fs;
 pub use v::vgpu;
 /// Cursor-scoped UI4 drag payloads and floating previews.

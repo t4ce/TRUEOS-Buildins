@@ -40,6 +40,11 @@
         if (['button','input','select','textarea'].includes(tag))
             return attribute(element, 'get', 'disabled') === null;
         if (tag === 'a' && attribute(element, 'get', 'href') !== null) return true;
+        if (tag === 'summary') {
+            const details = element.parentElement;
+            return details !== null && domTag(details) === 'details'
+                && details.firstElementChild === element;
+        }
         if (isContentEditable(element)) return true;
         const tabindex = attribute(element, 'get', 'tabindex');
         return tabindex !== null && Number(tabindex) !== -1;
@@ -93,6 +98,14 @@
         }, set:function tabIndex(value) {
             const number = Number(value);
             attribute(this, 'set', 'tabindex', String(Number.isFinite(number) ? number | 0 : 0));
+        }},
+        open: {configurable:true, get:function open() {
+            if (!isHtmlElement(this) || domTag(this) !== 'details') return undefined;
+            return attribute(this, 'get', 'open') !== null;
+        }, set:function open(value) {
+            if (!isHtmlElement(this) || domTag(this) !== 'details') return;
+            if (value) attribute(this, 'set', 'open', '');
+            else attribute(this, 'remove', 'open');
         }},
         value: {configurable:true, get:function value() {
             if (!isHtmlElement(this)) return undefined;
@@ -188,6 +201,27 @@
             altKey:domModifiers.alt, metaKey:domModifiers.meta,
         };
     }
+    function summaryDetails(target) {
+        let summary = isElement(target) ? target : null;
+        while (summary && domTag(summary) !== 'summary') summary = summary.parentElement;
+        if (!summary || !isHtmlElement(summary)) return null;
+        // Interactive descendants in a summary retain their own click action.
+        // Only a click on the summary's non-interactive surface toggles it.
+        for (let current = isElement(target) ? target : null;
+             current && current !== summary; current = current.parentElement) {
+            if (isFocusable(current)
+                || ['a','button','input','select','textarea','label'].includes(domTag(current))) return null;
+        }
+        const details = summary.parentElement;
+        return details && isHtmlElement(details) && domTag(details) === 'details'
+            && details.firstElementChild === summary ? details : null;
+    }
+    function activateDefault(target) {
+        const details = summaryDetails(target);
+        if (!details) return;
+        if (details.open) details.open = false;
+        else details.open = true;
+    }
     function dispatchPointer(target, type, record, relatedTarget, bubbles = true) {
         if (!target) return true;
         return dispatchTrusted(target, new PointerEvent(type, pointerOptions(record, relatedTarget, bubbles)));
@@ -254,7 +288,9 @@
             else dispatchFocus(activeFor(globalThis.document), null, globalThis.document);
         } else {
             if (pressedElement && target === pressedElement && pressedButton === 0) {
-                dispatchTrusted(target, new MouseEvent('click', pointerOptions(record, null, true)));
+                if (dispatchTrusted(target, new MouseEvent('click', pointerOptions(record, null, true)))) {
+                    activateDefault(target);
+                }
             }
             pressedElement = null;
         }
@@ -330,8 +366,10 @@
         }
         if (event.key === 'Enter' || event.key === ' ') {
             const focus = focusableAncestor(target);
-            if (focus && ['button','a'].includes(domTag(focus))) {
-                dispatchTrusted(focus, new MouseEvent('click', {bubbles:true, cancelable:true, button:0}));
+            if (focus && ['button','a','summary'].includes(domTag(focus))) {
+                if (dispatchTrusted(focus, new MouseEvent('click', {bubbles:true, cancelable:true, button:0}))) {
+                    activateDefault(focus);
+                }
                 return;
             }
         }

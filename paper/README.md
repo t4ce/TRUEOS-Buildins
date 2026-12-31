@@ -144,15 +144,15 @@ and Enter has no editing action. All cursors edit the same in-memory document.
 Each cell reserves a foreground colour for future editing. Text is black on white.
 
 Glyphs are native Microfont raster-line glyphs, centred by their em box;
-unsupported characters display `?`. Paper reads the bounded virtual file
-`vFile:microfont-grid/SCALE/HEX_UNICODE_SCALAR` from the shared Shell3 font
-service, then uploads one replaceable sprite per occupied cell. Payload is
-little-endian `u32 width, u32 height` followed by opaque RGBA8. This requires
-the updated kernel. The hexadecimal scalar identifies the character; glyph
-pixels come from native raster-line geometry, never hexadecimal bitmap fonts.
+unsupported characters display `?`. Paper asks the TRUEOS SDK for the
+display's physical cell extent, rasterizes the glyph through V's shared
+Microfont geometry, then uploads one replaceable sprite per occupied cell.
+Glyph pixels come from native raster-line and quad geometry, never
+hexadecimal bitmap fonts, and rendering does not require a kernel font file
+round trip.
 
-At 1x the Shell atlas is reused. Full native R8 atlases are shared at 2–4x;
-5–8x request only individual glyphs. Atlas memory is reported at log-os `ONCE`
-level once per full-atlas em height, including GPU backing and retained CPU
-mask bytes (shared geometry excluded). Text and selection outlines use BCS0 copies/fills
-over the existing native line pass. Sprite slots are bounded by page capacity.
+Paper caches only the glyph cells its visible document needs. Both display
+glyphs and printed text share V's raster geometry, while the kernel keeps its
+GPU atlas solely for native Shell and UI text. Text and selection outlines use
+BCS0 copies/fills over the existing native line pass. Sprite slots are bounded
+by page capacity.

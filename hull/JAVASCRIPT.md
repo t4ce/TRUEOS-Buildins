@@ -202,10 +202,10 @@ the selected text or inserts at its caret, updates the document mutation state,
 and emits `selectionchange`. Multi-node paste waits for general DOM Range
 replacement; copy already spans multiple text nodes.
 
-The static O1UI5 seed uses real microfont tiles for text. Hull requests
-`vFile:microfont-grid/1/<codepoint>` from a worker, preserves the delivered
-stroke-coverage polarity as a premultiplied white-alpha mask, and packs the
-tiles into one retained 512x512 RGBA8 page with O1UI5's PageShelf. Each visible
+The static O1UI5 seed uses real microfont tiles for text. Hull's render atlas
+requests `vFile:microfont-mask/<size-q8>/<codepoint>` from a worker, receives
+canonical R8 stroke coverage, and packs the tiles into one retained 512x512
+RGBA8 page with O1UI5's PageShelf. Each visible
 character becomes an `ATLAS_PREMUL` shingle colored by the text run's authored
 color; positioning uses the microfont cell aspect and baseline metrics. The
 first frame keeps the solid shade fallback while the worker runs, then layout
