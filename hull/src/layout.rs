@@ -864,6 +864,46 @@ fn export(
                         image_boxes.push(ImageBox { node: id, rect });
                     }
                 }
+                if document.name(id) == "canvas"
+                    && text_metrics[id].paints()
+                    && box_layout.size.width >= 40.0
+                    && box_layout.size.height >= 18.0
+                {
+                    let label = "Canvas Placeholder";
+                    let font_size = text_metrics[id]
+                        .font_size
+                        .min(box_layout.size.height * 0.5)
+                        .max(12.0);
+                    let length = estimate_text_width(label, font_size);
+                    let translate_x = translation_x(text_metrics[id].translate, &fragments);
+                    let translate_y = translation_y(text_metrics[id].translate, &fragments);
+                    let x = left
+                        + translate_x
+                        + ((box_layout.size.width - length) * 0.5).max(0.0);
+                    let y = top
+                        + translate_y
+                        + (box_layout.size.height - font_size) * 0.5
+                        + font_size * 0.8;
+                    let color = text_metrics[id].paint_color([107, 122, 140, 255]);
+                    let [r, g, b, a] = color;
+                    let _ = write!(
+                        text_svg,
+                        "<text x=\"{x}\" y=\"{y}\" font-size=\"{font_size}\" font-family=\"monospace\" fill=\"#{r:02x}{g:02x}{b:02x}\" fill-opacity=\"{}\" xml:space=\"preserve\" textLength=\"{length}\" lengthAdjust=\"spacingAndGlyphs\">{}</text>",
+                        f32::from(a) / 255.0,
+                        xml_escape(label)
+                    );
+                    text_runs.push(TextRun {
+                        text: label.to_owned(),
+                        x,
+                        baseline_y: y,
+                        size_px: font_size,
+                        advance_px: length,
+                        color,
+                        link: None,
+                        hover_color: None,
+                        clip: paint_clip,
+                    });
+                }
                 if let Some(context) = tree.get_node_context(tid) {
                     if !context.metrics.paints()
                         || !context.metrics.font_size.is_finite()
@@ -966,44 +1006,6 @@ fn export(
                             x,
                             baseline_y: y,
                             size_px: context.metrics.font_size,
-                            advance_px: length,
-                            color,
-                            link: None,
-                            hover_color: None,
-                            clip,
-                        });
-                    }
-                    if document.name(id) == "canvas"
-                        && box_layout.size.width >= 40.0
-                        && box_layout.size.height >= 18.0
-                    {
-                        let label = "Canvas Placeholder";
-                        let font_size = context
-                            .metrics
-                            .font_size
-                            .min(box_layout.size.height * 0.5)
-                            .max(12.0);
-                        let length = estimate_text_width(label, font_size);
-                        let x = left
-                            + translate_x
-                            + ((box_layout.size.width - length) * 0.5).max(0.0);
-                        let y = top
-                            + translate_y
-                            + (box_layout.size.height - font_size) * 0.5
-                            + font_size * 0.8;
-                        let color = context.metrics.paint_color([107, 122, 140, 255]);
-                        let [r, g, b, a] = color;
-                        let _ = write!(
-                            text_svg,
-                            "<text x=\"{x}\" y=\"{y}\" font-size=\"{font_size}\" font-family=\"monospace\" fill=\"#{r:02x}{g:02x}{b:02x}\" fill-opacity=\"{}\" xml:space=\"preserve\" textLength=\"{length}\" lengthAdjust=\"spacingAndGlyphs\">{}</text>",
-                            f32::from(a) / 255.0,
-                            xml_escape(label)
-                        );
-                        text_runs.push(TextRun {
-                            text: label.to_owned(),
-                            x,
-                            baseline_y: y,
-                            size_px: font_size,
                             advance_px: length,
                             color,
                             link: None,

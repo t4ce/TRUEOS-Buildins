@@ -485,10 +485,9 @@ mod executor {
         B: Broker,
         A: FnMut(Download, Option<Vec<u8>>) -> DF,
         DF: Future<Output = Status>,
-        G: FnMut(FetchRequest, &transport::Client) -> FF,
+        G: FnMut(FetchRequest) -> FF,
         FF: Future<Output = Vec<u8>>,
     {
-        let fetch_client = fetch_client();
         let mut running = FuturesUnordered::new();
         let mut pending: VecDeque<Planned> = VecDeque::new();
         let mut completed: VecDeque<Completion> = VecDeque::new();
@@ -575,7 +574,7 @@ mod executor {
                             match fetch_request(job) {
                                 Ok(job) => {
                                     println!("Trauma: accepted in-memory fetch {id}");
-                                    let future = fetch_action(job, &fetch_client);
+                                    let future = fetch_action(job);
                                     running.push(Running::Fetch(alloc::boxed::Box::pin(async move {
                                         let reply = future.await;
                                         Completion {
@@ -664,6 +663,7 @@ mod executor {
             reply: format!("vFile:hulldownloads/reply/{generation}"),
             done: format!("vFile:hulldownloads/done/{generation}"),
         };
+        let fetch_client = fetch_client();
         execute(
             &mut broker,
             |download, received| {
@@ -680,7 +680,7 @@ mod executor {
                     }
                 }
             },
-            |request, client| fetch_in_memory(request, client),
+            |request| fetch_in_memory(request, &fetch_client),
         )
         .await
     }
@@ -878,7 +878,7 @@ mod executor {
                         assert!(state.borrow_mut().active.remove(&name));
                         Status::Success
                     }
-                }, |_, _| async { reply_failure(-4) })
+                }, |_| async { reply_failure(-4) })
                 .await
                 .unwrap();
                 let state = state.borrow();
@@ -919,7 +919,7 @@ mod executor {
                 execute(
                     &mut broker,
                     |_, _| async { panic!("fetch must not enter the file downloader") },
-                    |request, _| async move {
+                    |request| async move {
                         assert_eq!(request.method, transport::Method::POST);
                         assert_eq!(request.url.as_str(), url);
                         assert_eq!(request.referrer.as_deref(), Some(referrer));
@@ -961,7 +961,7 @@ mod executor {
                     assert!(received.is_none());
                     state.borrow_mut().starts += 1;
                     async { Status::Success }
-                }, |_, _| async { reply_failure(-4) })
+                }, |_| async { reply_failure(-4) })
                 .await
                 .unwrap();
                 assert_eq!(state.borrow().starts, 1);
@@ -974,7 +974,7 @@ mod executor {
                 assert!(execute(
                     &mut broker,
                     |_, _| async { Status::Success },
-                    |_, _| async { reply_failure(-4) },
+                    |_| async { reply_failure(-4) },
                 )
                     .await
                     .is_err());
