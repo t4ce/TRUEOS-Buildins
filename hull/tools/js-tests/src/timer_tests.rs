@@ -284,3 +284,30 @@ fn animation_frames_use_the_timer_lane_and_cancel_cleanly() {
     success(&reports);
     assert_eq!(output(&reports), ["script", "timer", "frame:number", "job"]);
 }
+
+#[test]
+fn idle_callbacks_use_the_timer_lane_and_cancel_cleanly() {
+    let mut runtime = Runtime::start().unwrap();
+    begin(
+        &mut runtime,
+        35,
+        r#"<script>
+        console.log('script');
+        const cancelled = requestIdleCallback(()=>{throw Error('cancelled idle')});
+        cancelIdleCallback(cancelled);
+        requestIdleCallback(function(deadline){
+            if (typeof deadline.didTimeout !== 'boolean') throw Error('didTimeout');
+            if (typeof deadline.timeRemaining() !== 'number') throw Error('timeRemaining');
+            console.log('idle:ok');
+        }, { timeout: 50 });
+    </script>"#,
+    );
+    let (_, mut reports) = snapshot(&mut runtime, 35);
+    let started = Instant::now();
+    while output(&reports).len() < 2 && started.elapsed() < Duration::from_secs(1) {
+        std::thread::sleep(Duration::from_millis(2));
+        reports.extend(runtime.poll());
+    }
+    success(&reports);
+    assert_eq!(output(&reports), ["script", "idle:ok"]);
+}

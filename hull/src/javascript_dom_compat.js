@@ -208,6 +208,36 @@
         scrollTop: {configurable:true,
             get() { return +request('scrollPosition', state(this).id, 'top') || 0; },
             set(value) { request('scrollSet', state(this).id, 'top', Number(value) || 0); queueScrollEvent(this); }},
+        scrollTo: {configurable:true, writable:true, value:function scrollTo(xOrOptions, y) {
+            if (xOrOptions && typeof xOrOptions === 'object') {
+                if (xOrOptions.left !== undefined) this.scrollLeft = Number(xOrOptions.left) || 0;
+                if (xOrOptions.top !== undefined) this.scrollTop = Number(xOrOptions.top) || 0;
+            } else {
+                if (arguments.length >= 1) this.scrollLeft = Number(xOrOptions) || 0;
+                if (arguments.length >= 2) this.scrollTop = Number(y) || 0;
+            }
+        }},
+        scrollBy: {configurable:true, writable:true, value:function scrollBy(xOrOptions, y) {
+            if (xOrOptions && typeof xOrOptions === 'object') {
+                if (xOrOptions.left !== undefined) this.scrollLeft = this.scrollLeft + (Number(xOrOptions.left) || 0);
+                if (xOrOptions.top !== undefined) this.scrollTop = this.scrollTop + (Number(xOrOptions.top) || 0);
+            } else {
+                if (arguments.length >= 1) this.scrollLeft = this.scrollLeft + (Number(xOrOptions) || 0);
+                if (arguments.length >= 2) this.scrollTop = this.scrollTop + (Number(y) || 0);
+            }
+        }},
+        scrollIntoView: {configurable:true, writable:true, value:function scrollIntoView(_arg) {
+            const rect = geometryRect(this);
+            const parent = this.parentElement;
+            if (!rect || !parent) return;
+            const parentRect = geometryRect(parent);
+            if (!parentRect) return;
+            if (rect.top < parentRect.top) {
+                parent.scrollTop = Math.max(0, parent.scrollTop - (parentRect.top - rect.top));
+            } else if (rect.bottom > parentRect.bottom) {
+                parent.scrollTop = parent.scrollTop + (rect.bottom - parentRect.bottom);
+            }
+        }},
     });
     Object.defineProperties(Document.prototype, {
         elementFromPoint: {configurable:true, writable:true, value:function elementFromPoint(x, y) {

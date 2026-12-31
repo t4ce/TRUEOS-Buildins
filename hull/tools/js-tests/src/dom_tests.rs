@@ -373,3 +373,25 @@ fn oversized_cookie_write_is_silently_ignored_and_latches() {
     "#,
     );
 }
+
+#[test]
+fn select_options_and_element_scroll_methods_work() {
+    let (mut engine, _) = fixture(
+        r#"<select id="lang"><option value="rust">Rust</option><option value="ts" selected>TypeScript</option></select><div id="box"></div>"#,
+    );
+    evaluate(
+        &mut engine,
+        r#"
+        const sel = document.getElementById('lang');
+        if (sel.selectedIndex !== 1 || sel.value !== 'ts' || sel.options.length !== 2) throw Error('select init');
+        sel.selectedIndex = 0;
+        if (sel.value !== 'rust' || sel.options.selectedIndex !== 0) throw Error('select set');
+        const box = document.getElementById('box');
+        box.scrollTo({ left: 10, top: 20 });
+        if (box.scrollLeft !== 10 || box.scrollTop !== 20) throw Error('scrollTo:' + box.scrollLeft + ',' + box.scrollTop);
+        box.scrollBy(5, 15);
+        if (box.scrollLeft !== 15 || box.scrollTop !== 35) throw Error('scrollBy:' + box.scrollLeft + ',' + box.scrollTop);
+        box.scrollIntoView({ block: 'nearest' });
+    "#,
+    );
+}

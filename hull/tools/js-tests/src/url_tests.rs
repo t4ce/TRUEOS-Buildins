@@ -140,3 +140,23 @@ fn standalone_url_realm_has_no_dom_or_io_and_observes_limits() {
 "#,
     );
 }
+
+#[test]
+fn blob_and_object_urls_work_within_bounds() {
+    let mut e = Engine::new().unwrap();
+    javascript_dom::install_url_only(&mut e).unwrap();
+    run(
+        &mut e,
+        r#"
+    const b = new Blob(['hello ', new Uint8Array([119, 111, 114, 108, 100])], { type: 'Text/Plain' });
+    if (b.size !== 11 || b.type !== 'text/plain') throw Error('blob meta:' + b.size + ':' + b.type);
+    const sub = b.slice(6, 11, 'application/octet-stream');
+    if (sub.size !== 5 || sub.type !== 'application/octet-stream') throw Error('slice');
+    const url = URL.createObjectURL(b);
+    if (!url.startsWith('blob:')) throw Error('object url:' + url);
+    URL.revokeObjectURL(url);
+    URL.revokeObjectURL(url);
+    try { new Blob(['x'.repeat(4 * 1024 * 1024 + 1)]); throw Error('size limit'); } catch (err) { if (!(err instanceof RangeError)) throw err; }
+"#,
+    );
+}

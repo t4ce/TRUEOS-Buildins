@@ -98,7 +98,104 @@ function installURL(request) {
     function iterator(state,type){const result=Object.create(iteratorPrototype);iterators.set(result,{state,type,index:0,done:false});return result;}
     define(URLSearchParams.prototype,Symbol.iterator,{value:URLSearchParams.prototype.entries,writable:true,configurable:true});
     for(const name of ['canParse','parse']){const d=descriptor(URL,name);d.enumerable=true;define(URL,name,d);}
-    for(const Constructor of [URL,URLSearchParams]){
+    const blobs=new WeakMap(),objectUrls=new Map();
+    const maxBlobBytes=4*1024*1024,maxObjectUrls=128,maxObjectBytes=16*1024*1024;
+    let nextObjectUrl=1,objectUrlBytes=0;
+    function utf8Encode(text){
+        if(text.length>maxBlobBytes)throw new RangeError('Blob exceeds 4 MiB budget');
+        const out=new Uint8Array(text.length*3);let pos=0;
+        for(let i=0;i<text.length;i++){
+            let code=text.charCodeAt(i);
+            if(code<0x80){out[pos++]=code;}
+            else if(code<0x800){out[pos++]=0xc0|(code>>6);out[pos++]=0x80|(code&0x3f);}
+            else if(code>=0xd800&&code<=0xdbff&&i+1<text.length){
+                const low=text.charCodeAt(i+1);
+                if(low>=0xdc00&&low<=0xdfff){
+                    i++;const cp=0x10000+((code-0xd800)<<10)+(low-0xdc00);
+                    out[pos++]=0xf0|(cp>>18);out[pos++]=0x80|((cp>>12)&0x3f);out[pos++]=0x80|((cp>>6)&0x3f);out[pos++]=0x80|(cp&0x3f);
+                    continue;
+                }
+                out[pos++]=0xef;out[pos++]=0xbf;out[pos++]=0xbd;
+            }else if(code>=0xd800&&code<=0xdfff){
+                out[pos++]=0xef;out[pos++]=0xbf;out[pos++]=0xbd;
+            }else{
+                out[pos++]=0xe0|(code>>12);out[pos++]=0x80|((code>>6)&0x3f);out[pos++]=0x80|(code&0x3f);
+            }
+            if(pos>maxBlobBytes)throw new RangeError('Blob exceeds 4 MiB budget');
+        }
+        return out.slice(0,pos);
+    }
+    function utf8Decode(bytes){
+        let out='',i=0;
+        while(i<bytes.length){
+            const b0=bytes[i++];
+            if(b0<0x80){out+=String.fromCharCode(b0);continue;}
+            if((b0&0xe0)===0xc0&&i<bytes.length){out+=String.fromCharCode(((b0&0x1f)<<6)|(bytes[i++]&0x3f));continue;}
+            if((b0&0xf0)===0xe0&&i+1<bytes.length){out+=String.fromCharCode(((b0&0x0f)<<12)|((bytes[i++]&0x3f)<<6)|(bytes[i++]&0x3f));continue;}
+            if((b0&0xf8)===0xf0&&i+2<bytes.length){
+                const cp=((b0&0x07)<<18)|((bytes[i++]&0x3f)<<12)|((bytes[i++]&0x3f)<<6)|(bytes[i++]&0x3f);
+                const adj=cp-0x10000;out+=String.fromCharCode(0xd800|(adj>>10),0xdc00|(adj&0x3ff));continue;
+            }
+            out+='\ufffd';
+        }
+        return out;
+    }
+    function blobBytes(value){const data=blobs.get(value);if(!data)throw new TypeError('Illegal Blob invocation');return data;}
+    class Blob {
+        constructor(parts=undefined,options=undefined){
+            const chunks=[];let total=0;
+            if(parts!==undefined){
+                if(!object(parts)||typeof parts[Symbol.iterator]!=='function')throw new TypeError('Blob parts must be iterable');
+                for(const part of parts){
+                    let bytes;
+                    if(blobs.has(part))bytes=blobs.get(part).bytes;
+                    else if(part instanceof ArrayBuffer)bytes=new Uint8Array(part);
+                    else if(ArrayBuffer.isView(part))bytes=new Uint8Array(part.buffer,part.byteOffset,part.byteLength);
+                    else bytes=utf8Encode(usv(part));
+                    total+=bytes.byteLength;
+                    if(total>maxBlobBytes)throw new RangeError('Blob exceeds 4 MiB budget');
+                    chunks.push(bytes);
+                }
+            }
+            const merged=new Uint8Array(total);let offset=0;
+            for(const chunk of chunks){merged.set(chunk,offset);offset+=chunk.byteLength;}
+            const rawType=options&&typeof options==='object'&&options.type!==undefined?`${options.type}`.toLowerCase():'';
+            const type=/^[\x20-\x7e]*$/.test(rawType)?rawType:'';
+            blobs.set(this,{bytes:merged,type});
+        }
+        get size(){return blobBytes(this).bytes.byteLength;}
+        get type(){return blobBytes(this).type;}
+        slice(start=0,end=undefined,contentType=''){
+            const data=blobBytes(this);const len=data.bytes.byteLength;
+            let s=start<0?Math.max(len+start,0):Math.min(start|0,len);
+            let e=end===undefined?len:(end<0?Math.max(len+end,0):Math.min(end|0,len));
+            const sliced=data.bytes.slice(s,Math.max(s,e));
+            const b=Object.create(Blob.prototype);
+            const rawType=contentType===undefined?'':`${contentType}`.toLowerCase();
+            blobs.set(b,{bytes:sliced,type:/^[\x20-\x7e]*$/.test(rawType)?rawType:''});
+            return b;
+        }
+        async text(){return utf8Decode(blobBytes(this).bytes);}
+        async arrayBuffer(){const copy=blobBytes(this).bytes.slice();return copy.buffer;}
+        async bytes(){return blobBytes(this).bytes.slice();}
+    }
+    define(URL,'createObjectURL',{value:function createObjectURL(obj){
+        required(arguments,1);
+        const data=blobBytes(obj);
+        if(objectUrls.size>=maxObjectUrls||objectUrlBytes+data.bytes.byteLength>maxObjectBytes){
+            const err=new Error('Object URL quota exceeded');err.name='QuotaExceededError';throw err;
+        }
+        const origin=globalThis.location&&typeof globalThis.location.origin==='string'?globalThis.location.origin:'null';
+        const url=`blob:${origin}/hull-${nextObjectUrl++}`;
+        objectUrls.set(url,data);objectUrlBytes+=data.bytes.byteLength;
+        return url;
+    },writable:true,configurable:true,enumerable:true});
+    define(URL,'revokeObjectURL',{value:function revokeObjectURL(url){
+        required(arguments,1);
+        const key=usv(url),data=objectUrls.get(key);
+        if(data){objectUrls.delete(key);objectUrlBytes=Math.max(0,objectUrlBytes-data.bytes.byteLength);}
+    },writable:true,configurable:true,enumerable:true});
+    for(const Constructor of [URL,URLSearchParams,Blob]){
         define(Constructor.prototype,Symbol.toStringTag,{value:Constructor.name,configurable:true});
         // Web IDL prototype members are enumerable, unlike class syntax defaults.
         for(const key of Object.getOwnPropertyNames(Constructor.prototype))if(key!=='constructor'){

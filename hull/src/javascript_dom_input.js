@@ -131,6 +131,32 @@
             }
             if (tag === 'option') attribute(this, 'set', 'value', text);
         }},
+        selectedIndex: {configurable:true, get:function selectedIndex() {
+            if (!isHtmlElement(this) || domTag(this) !== 'select') return undefined;
+            const options = [...this.querySelectorAll('option')];
+            if (!options.length) return -1;
+            const found = options.findIndex(option => attribute(option, 'get', 'selected') !== null);
+            return found >= 0 ? found : 0;
+        }, set:function selectedIndex(value) {
+            if (!isHtmlElement(this) || domTag(this) !== 'select') return;
+            const target = (Number(value) | 0);
+            const options = [...this.querySelectorAll('option')];
+            for (let i = 0; i < options.length; i++) {
+                if (i === target) attribute(options[i], 'set', 'selected', '');
+                else attribute(options[i], 'remove', 'selected');
+            }
+        }},
+        options: {configurable:true, get:function options() {
+            if (!isHtmlElement(this) || domTag(this) !== 'select') return undefined;
+            const list = [...this.querySelectorAll('option')];
+            const select = this;
+            Object.defineProperty(list, 'selectedIndex', {
+                get() { return select.selectedIndex; },
+                set(v) { select.selectedIndex = v; },
+                configurable: true,
+            });
+            return list;
+        }},
     });
     Object.defineProperties(Document.prototype, {
         activeElement: {configurable:true, get:function activeElement() {

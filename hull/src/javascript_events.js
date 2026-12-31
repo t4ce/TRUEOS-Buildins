@@ -94,6 +94,27 @@
         frame=(+frame)>>>0;const timer=frames.get(frame);if(timer===undefined)return;
         frames.delete(frame);callbacks.delete(timer);call(['clear',timer]);
     },writable:true,configurable:true});
+    let nextIdle=1;
+    const idles=new Map();
+    define(page,'requestIdleCallback',{value:function(callback,options=undefined){
+        if(typeof callback!=='function')throw new TypeError('requestIdleCallback requires a callback');
+        const id=nextIdle++;
+        const timer=call(['set',1]);
+        if(!timer){const error=new Error('Pending timer quota exceeded');error.name='QuotaExceededError';throw error;}
+        const timeout=options&&typeof options==='object'&&options.timeout!=null?Math.max(0,(+options.timeout)>>0):0;
+        const scheduledAt=performance.now();
+        callbacks.set(timer,{callback:function(){
+            idles.delete(id);
+            const start=performance.now();
+            const didTimeout=timeout>0&&(start-scheduledAt)>=timeout;
+            return apply(callback,page,[{didTimeout,timeRemaining(){return Math.max(0,50-(performance.now()-start));}}]);
+        },args:[],repeating:false,delay:1,nesting:1});
+        idles.set(id,timer);return id;
+    },writable:true,configurable:true});
+    define(page,'cancelIdleCallback',{value:function(id){
+        id=(+id)>>>0;const timer=idles.get(id);if(timer===undefined)return;
+        idles.delete(id);callbacks.delete(timer);call(['clear',timer]);
+    },writable:true,configurable:true});
     define(page,'__hullInputReceive',{configurable:true,value:function(record){
         if(record.kind!=='__hull_timer')return receiver(record);
         const timer=callbacks.get(record.id);if(!timer)return;
