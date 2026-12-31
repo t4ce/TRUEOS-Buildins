@@ -249,7 +249,7 @@ async fn exchange(
                 if (status.as_u16() == 303 && method != Method::HEAD)
                     || (matches!(status.as_u16(), 301 | 302) && method == Method::POST)
                 {
-                    method = Method::Get;
+                    method = Method::GET;
                     body = None;
                     headers.remove(header::CONTENT_TYPE);
                     headers.remove(header::CONTENT_LENGTH);

@@ -1,4 +1,6 @@
 //! HTTP exchange adapters. Resume, naming and storage policy stay in Trauma.
+use alloc::vec::Vec;
+
 pub use http::{header, HeaderMap, Method, StatusCode};
 pub use url::Url;
 

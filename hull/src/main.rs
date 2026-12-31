@@ -1759,7 +1759,7 @@ const START_PAGE_HTML: &str = r#"<!doctype html>
 <style>
   html { height: 100%; }
   body { background: #d7d7da; color: #281a31; font-family: sans-serif; margin: 0; padding: 24px; box-sizing: border-box; height: 100vh; min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; overflow: hidden; }
-  .backdrop { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; }
+  .backdrop { position: fixed; top: 10vh; left: 10vw; width: 80vw; height: 80vh; }
   .brand-row { width: 100%; display: flex; align-items: center; justify-content: center; gap: 24px; margin-bottom: 18px; }
   .brand-row img { margin: 0; }
   .logo { width: 100%; font-size: 32px; font-weight: bold; letter-spacing: 2px; margin-bottom: 8px; }

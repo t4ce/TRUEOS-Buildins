@@ -314,7 +314,7 @@ mod executor {
                 return Err(-7);
             }
             let mut body = Vec::new();
-            let mut stream = response.bytes_stream();
+            let mut stream = alloc::boxed::Box::pin(response.bytes_stream());
             while let Some(chunk) = stream.next().await {
                 let chunk = chunk.map_err(|_| -12)?;
                 if chunk.len() > FETCH_BODY_LIMIT.saturating_sub(body.len()) {
