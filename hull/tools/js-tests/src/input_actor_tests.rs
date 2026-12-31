@@ -476,3 +476,50 @@ fn repeated_overflows_during_initialization_accumulate_a_global_reset() {
         }
     }
 }
+
+#[test]
+fn winit_ctrl_c_and_ctrl_v_integrate_with_selection_clipboard_and_prevent_default() {
+    let mut runtime = Runtime::start().unwrap();
+    runtime.update_viewport(800, 600);
+    let document = rp5::parse(
+        r#"<p id="src">hello</p><input id="dst" value=">" /><script>
+        const src = document.getElementById('src').firstChild;
+        const range = document.createRange();
+        range.setStart(src, 0);
+        range.setEnd(src, 5);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+        const dst = document.getElementById('dst');
+        dst.focus();
+        dst.addEventListener('paste', e => console.log('paste:' + e.clipboardData.getData('text/plain')));
+        console.log('ready');
+    </script>"#,
+    );
+    let mut scripts = crate::scripts::Scripts::default();
+    scripts.extract(&document, "https://fixture.test/");
+    runtime.begin_page(704, "https://fixture.test/", scripts.sources, document);
+    let started = std::time::Instant::now();
+    while runtime.take_initial_document(704).is_none() {
+        runtime.poll();
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        std::thread::yield_now();
+    }
+
+    for record in [
+        json!({"kind":"__hull_dom_modifiers","window_id":1,"shift":false,"control":true,"alt":false,"meta":false}),
+        json!({"kind":"__hull_dom_keydown","window_id":1,"key":"c","code":"KeyC","repeat":false,"text":null}),
+        json!({"kind":"__hull_dom_keydown","window_id":1,"key":"v","code":"KeyV","repeat":false,"text":null}),
+    ] {
+        assert!(matches!(runtime.enqueue_input(704, record), EnqueueResult::Accepted));
+    }
+
+    let reports = until(&mut runtime, |reports| {
+        reports.iter().any(|r| matches!(r, Report::Console { batch, .. } if batch.messages.iter().any(|m| m.text == "paste:hello")))
+    });
+    for report in &reports {
+        if let Report::Input { result, .. } = report {
+            assert!(result.is_ok(), "{result:?}");
+        }
+    }
+}

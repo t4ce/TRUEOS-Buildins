@@ -359,6 +359,36 @@
         });
         const accepted = dispatchTrusted(target, event);
         if (!down || !accepted) return;
+        const shortcut = (domModifiers.control || domModifiers.meta) && !domModifiers.alt ? event.key.toLowerCase() : '';
+        if (shortcut === 'c') {
+            const clipboardData = {
+                getData() { return ''; },
+                setData(type, data) { if (`${type}`.toLowerCase().startsWith('text')) hullClipboard = `${data ?? ''}`; },
+            };
+            if (dispatchTrusted(target, new ClipboardEvent('copy', {bubbles:true, cancelable:true, clipboardData}))) {
+                const selected = documentSelection ? documentSelection.toString() : '';
+                if (selected) hullClipboard = selected;
+                else {
+                    const editable = editableAncestor(target);
+                    if (editable && (domTag(editable) === 'input' || domTag(editable) === 'textarea')) {
+                        hullClipboard = inputValue(editable);
+                    }
+                }
+            }
+            return;
+        }
+        if (shortcut === 'v') {
+            const clipboardData = {
+                getData(type) { return `${type}`.toLowerCase().startsWith('text') ? hullClipboard : ''; },
+                setData() {},
+            };
+            if (dispatchTrusted(target, new ClipboardEvent('paste', {bubbles:true, cancelable:true, clipboardData})) && hullClipboard) {
+                const editable = editableAncestor(target);
+                if (editable) insertText(editable, hullClipboard);
+                else applyContextAction({action:'paste'});
+            }
+            return;
+        }
         if (event.key === 'Tab') {
             event.preventDefault();
             moveFocus(event.shiftKey ? -1 : 1);
