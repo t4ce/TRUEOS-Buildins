@@ -604,3 +604,49 @@ fn dom_without_a_native_window_producer_keeps_window_capabilities_absent() {
     let (_, reports) = snapshot(&mut runtime, 43);
     assert_success(&reports);
 }
+
+#[test]
+fn blob_workers_round_trip_messages_and_import_scripts() {
+    let mut runtime = Runtime::start().unwrap();
+    begin(
+        &mut runtime,
+        44,
+        r#"<script>
+        const blob = new Blob([
+            "importScripts('data:application/javascript,globalThis.importedVal%3D21%3B');",
+            "self.onmessage = e => self.postMessage({ sum: e.data.x + globalThis.importedVal, hasDom: typeof document });",
+            "self.postMessage({ ready: true });"
+        ], { type: 'application/javascript' });
+        const url = URL.createObjectURL(blob);
+        const w = new Worker(url);
+        w.onmessage = e => {
+            if (e.data.ready) {
+                console.log('worker:ready');
+                w.postMessage({ x: 21 });
+            } else {
+                console.log('worker:reply:' + e.data.sum + ':' + e.data.hasDom);
+                w.terminate();
+            }
+        };
+        w.onerror = e => console.log('worker:err:' + e.message);
+    </script>"#,
+    );
+    let (_, mut reports) = snapshot(&mut runtime, 44);
+    assert_success(&reports);
+    let started = Instant::now();
+    let mut logs = Vec::new();
+    while logs.len() < 2 && started.elapsed() < Duration::from_secs(2) {
+        for report in reports.drain(..) {
+            if let Report::Console { batch, .. } = report {
+                for m in batch.messages {
+                    logs.push(m.text);
+                }
+            }
+        }
+        if logs.len() < 2 {
+            std::thread::sleep(Duration::from_millis(2));
+            reports.extend(runtime.poll());
+        }
+    }
+    assert_eq!(logs, ["worker:ready", "worker:reply:42:undefined"], "reports={reports:?}");
+}

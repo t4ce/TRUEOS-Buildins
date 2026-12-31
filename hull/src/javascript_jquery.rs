@@ -57,6 +57,7 @@ impl Adapter<'_> {
             css_snapshot:self.gateway.css_snapshot.clone(),
             geometry:Default::default(),
             fetch:Default::default(),
+            workers:Default::default(),
             cookies: self.gateway.cookies.clone(),
             document: self.gateway.document.clone(),
             current_script: self.gateway.current_script.clone(),

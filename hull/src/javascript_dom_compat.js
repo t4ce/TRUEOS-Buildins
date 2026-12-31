@@ -580,3 +580,4 @@
     }
     Object.defineProperty(DOMRect.prototype, Symbol.toStringTag, {value:'DOMRect', configurable:true});
     Object.defineProperty(globalThis, 'DOMRect', {value:DOMRect, writable:true, configurable:true});
+/* HULL_WORKER */

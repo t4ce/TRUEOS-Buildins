@@ -434,6 +434,9 @@
         dispatchTrusted(select,new Event('change',{bubbles:true}));
     }
     function dispatchDomInputRecord(record) {
+        if (record && record.kind === '__hull_worker_event' && typeof receiveWorkerRecord === 'function') {
+            return receiveWorkerRecord(record);
+        }
         if (!record || typeof record.kind !== 'string' || !record.kind.startsWith('__hull_dom_')) return false;
         switch (record.kind) {
             case '__hull_dom_pointermove': updateHover(record); break;

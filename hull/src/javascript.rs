@@ -13,6 +13,7 @@ use trueos::tokio::{
 
 use crate::javascript_dom::{
     self, SharedCssSnapshot, SharedCurrentScript, SharedDocument, SharedFetch, SharedWindowMetrics,
+    SharedWorkers,
     WindowMetrics,
 };
 use crate::css::CssSnapshot;
@@ -165,6 +166,7 @@ struct LocalPage {
     script_state: javascript_dom::SharedScriptState,
     media_resolver: Rc<RefCell<media_resolver::Resolver>>,
     fetch: SharedFetch,
+    workers: SharedWorkers,
     load_resources: bool,
     window: Option<SharedWindowMetrics>,
     initial_started: Option<Instant>,
@@ -655,7 +657,9 @@ async fn worker(
         } else {
             Duration::from_millis(50)
         };
-        if resources.as_ref().is_some_and(Loader::pending) {
+        if resources.as_ref().is_some_and(Loader::pending)
+            || page.as_ref().is_some_and(|p| p.workers.borrow().has_pending())
+        {
             delay = Duration::from_millis(2);
         }
         if page
@@ -727,6 +731,7 @@ async fn worker(
                     script_state: Rc::new(RefCell::new(Default::default())),
                     media_resolver: Default::default(),
                     fetch: SharedFetch::default(),
+                    workers: SharedWorkers::default(),
                     window: window
                         .lock()
                         .unwrap()
@@ -803,6 +808,7 @@ async fn worker(
                                 page.script_state.clone(),
                                 Some(css_snapshot.clone()),
                                 page.fetch.clone(),
+                                page.workers.clone(),
                             )
                         } else {
                             javascript_dom::install_url_with_timers(&mut value, timers.clone())
@@ -901,6 +907,21 @@ async fn worker(
                     error,
                 });
             }
+        }
+        let worker_events = javascript_dom::poll_worker_events(&page.workers);
+        if !worker_events.is_empty() {
+            for event in worker_events {
+                if let Ok(bytes) = serde_json::to_vec(&event) {
+                    if let Err(error) = engine.dispatch_json(&bytes) {
+                        let _ = reports.try_send(Report::JobError {
+                            generation: page.generation,
+                            error,
+                        });
+                    }
+                }
+            }
+            publish(page, &published);
+            flush_console(engine, page.generation, &reports);
         }
         if let Some(metrics) = window_update.take() {
             seen_window_revision = metrics.revision;

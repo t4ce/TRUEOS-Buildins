@@ -286,6 +286,7 @@ impl Resolver {
             state,
             None,
             Default::default(),
+            Default::default(),
         )?;
         engine.eval(
             include_bytes!("javascript_player_kt.js"),

@@ -195,6 +195,10 @@ function installURL(request) {
         const key=usv(url),data=objectUrls.get(key);
         if(data){objectUrls.delete(key);objectUrlBytes=Math.max(0,objectUrlBytes-data.bytes.byteLength);}
     },writable:true,configurable:true,enumerable:true});
+    define(URL,'__hullObjectUrlText',{value:function(url){
+        const data=objectUrls.get(usv(url));
+        return data?utf8Decode(data.bytes):null;
+    },configurable:true});
     for(const Constructor of [URL,URLSearchParams,Blob]){
         define(Constructor.prototype,Symbol.toStringTag,{value:Constructor.name,configurable:true});
         // Web IDL prototype members are enumerable, unlike class syntax defaults.

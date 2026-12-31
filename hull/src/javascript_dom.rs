@@ -22,6 +22,8 @@ mod style;
 mod url_api;
 #[path = "base64_codec.rs"]
 pub(crate) mod base64_codec;
+#[path = "javascript_workers.rs"]
+pub(crate) mod workers;
 #[path = "javascript_cookies.rs"]
 pub(super) mod cookies;
 #[path="javascript_timers.rs"]
@@ -36,6 +38,7 @@ mod geometry;
 mod fetch_runtime;
 
 pub(super) type SharedFetch = fetch_runtime::SharedFetch;
+pub(super) type SharedWorkers = workers::SharedWorkers;
 
 pub(super) fn install_url_with_timers(engine: &mut Engine, timers:Option<timers::SharedTimers>)->Result<(),String>{url_api::install_with_timers(engine,timers)}
 pub(super) fn install_url_only(engine: &mut Engine) -> Result<(), String> {
@@ -159,8 +162,9 @@ pub(super) fn install_for_page_with_cookies(
     script_state: SharedScriptState,
     css_snapshot: Option<SharedCssSnapshot>,
     fetch: SharedFetch,
+    workers: SharedWorkers,
 ) -> Result<(), String> {
-    install_gateway_with_scripts(engine, document, window, current_script, page_url, cookies,timers,media,script_state,css_snapshot,fetch)
+    install_gateway_with_scripts(engine, document, window, current_script, page_url, cookies,timers,media,script_state,css_snapshot,fetch,workers)
 }
 
 fn install_gateway(
@@ -173,13 +177,13 @@ fn install_gateway(
     timers:Option<timers::SharedTimers>,
     media:Option<media::SharedMedia>,
 ) -> Result<(), String> {
-    install_gateway_with_scripts(engine, document, window, current_script, page_url, cookies, timers, media, Default::default(), None, SharedFetch::default())
+    install_gateway_with_scripts(engine, document, window, current_script, page_url, cookies, timers, media, Default::default(), None, SharedFetch::default(), SharedWorkers::default())
 }
 fn install_gateway_with_scripts(
     engine: &mut Engine, document: SharedDocument, window: Option<SharedWindowMetrics>,
     current_script: SharedCurrentScript, page_url: &str, cookies: cookies::SharedCookies,
     timers: Option<timers::SharedTimers>, media: Option<media::SharedMedia>, script_state: SharedScriptState,
-    css_snapshot: Option<SharedCssSnapshot>, fetch: SharedFetch,
+    css_snapshot: Option<SharedCssSnapshot>, fetch: SharedFetch, workers: SharedWorkers,
 ) -> Result<(), String> {
     let initial_nodes = document.borrow().nodes.len();
     let root = document.borrow().root;
@@ -197,6 +201,7 @@ fn install_gateway_with_scripts(
         css_snapshot,
         geometry: Default::default(),
         fetch,
+        workers,
         style_locks:Default::default(),
         initial_nodes,
         mutation_bytes: 0,
@@ -217,6 +222,7 @@ fn install_gateway_with_scripts(
         .replace("/* HULL_MEDIA */", include_str!("javascript_media.js"))
         .replace("/* HULL_DOM_COMPAT */", include_str!("javascript_dom_compat.js"))
         .replace("/* HULL_CANVAS_2D */", include_str!("javascript_canvas2d.js"))
+        .replace("/* HULL_WORKER */", include_str!("javascript_worker.js"))
         .replace("/* HULL_DOM_INPUT */", include_str!("javascript_dom_input.js"))
         .replace(
             "/* HULL_DOM_EVENTS */",
@@ -263,6 +269,9 @@ fn input<'a>(request: &'a [Value], index: usize) -> DomResult<&'a str> {
 pub(super) fn poll_fetch_receipts(fetch: &SharedFetch, now: Instant) -> Vec<Value> {
     fetch_runtime::poll_tickets(&mut fetch.borrow_mut(), now)
 }
+pub(super) fn poll_worker_events(workers: &SharedWorkers) -> Vec<Value> {
+    workers::poll_events(workers)
+}
 
 fn media_matches(query: &str, metrics: WindowMetrics) -> bool {
     let query = query.trim().to_ascii_lowercase();
@@ -301,6 +310,7 @@ struct Gateway {
     css_snapshot: Option<SharedCssSnapshot>,
     geometry: geometry::GeometryState,
     fetch: SharedFetch,
+    workers: SharedWorkers,
     cookies: cookies::SharedCookies,
     document: SharedDocument,
     window: Option<SharedWindowMetrics>,
@@ -392,6 +402,9 @@ impl Gateway {
         let operation = input(args, 0)?;
         if operation.starts_with("range") || operation.starts_with("selection") {
             return range_api::call(self, args);
+        }
+        if operation.starts_with("worker") {
+            return workers::call(self, args);
         }
         if operation=="mediaNavigation" {
             if self.script_state.borrow().media_navigation && input(args,1)?.starts_with("location") {
