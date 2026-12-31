@@ -2,6 +2,7 @@ use hull_quickjs::Engine;
 
 fn verify(source: &str) {
     let mut engine = Engine::new().unwrap();
+    crate::javascript_dom::base64_codec::install(&mut engine).unwrap();
     engine
         .eval(
             include_bytes!("../../../src/javascript_helpers.js"),

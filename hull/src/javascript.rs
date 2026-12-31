@@ -776,6 +776,7 @@ async fn worker(
                     let initialized = value
                         .install_console()
                         .and_then(|_| value.install_clock())
+                        .and_then(|_| javascript_dom::base64_codec::install(&mut value))
                         .and_then(|_| {
                             value.eval(
                                 include_bytes!("javascript_helpers.js"),

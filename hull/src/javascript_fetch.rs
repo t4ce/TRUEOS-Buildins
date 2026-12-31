@@ -218,9 +218,9 @@ fn settle(fetch: &mut FetchState, handle: u32, now: Instant) -> Option<Value> {
         || body.trim_start().starts_with('{')
         || body.trim_start().starts_with('[')
     {
-        "application/json".to_owned()
+        String::from("application/json")
     } else {
-        "text/plain".to_owned()
+        String::from("text/plain")
     };
     Some(json!({
         "kind": "__hull_fetch_receipt",

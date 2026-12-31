@@ -2,7 +2,7 @@
 //! status, final URL, content type and body through a per-run reply token.
 
 #[cfg(target_os = "trueos")]
-use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
+use alloc::{boxed::Box, format, string::String, vec::Vec};
 #[cfg(target_os = "trueos")]
 use core::{
     future::Future,

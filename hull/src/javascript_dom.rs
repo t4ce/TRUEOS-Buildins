@@ -20,6 +20,8 @@ mod html;
 mod style;
 #[path = "javascript_url.rs"]
 mod url_api;
+#[path = "base64_codec.rs"]
+pub(crate) mod base64_codec;
 #[path = "javascript_cookies.rs"]
 pub(super) mod cookies;
 #[path="javascript_timers.rs"]

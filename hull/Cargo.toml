@@ -28,6 +28,7 @@ mio = { version = "=1.2.0", default-features = false, features = ["os-poll", "ne
 parcel_selectors = "0.28.3"
 cssparser = "0.37"
 serde_json = { version = "1", default-features = false, features = ["alloc"] }
+base64 = { version = "0.22.1", default-features = false, features = ["alloc"] }
 url = { version = "2.5.8", default-features = false }
 winit = { version = "=0.31.0-beta.3", default-features = false, features = ["trueos-native"] }
 
