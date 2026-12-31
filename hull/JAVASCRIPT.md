@@ -66,6 +66,13 @@ MathML is not laid out as math: `math`, `annotation` and `annotation-xml`
 subtrees are hidden from Taffy, while Wikipedia
 `mwe-math-fallback-image-inline`/`-display` images are kept visible and inline
 so pre-rendered formula fallbacks can be used.
+Single-line `<select>` controls are atomic Taffy leaves: their `<option>` and
+`<optgroup>` descendants stay out of the layout tree, while the selected or
+first option label and a small chevron are painted in one box. Multiple-select
+and `size > 1` listboxes retain the ordinary descendant layout.
+Paint-only CSS animations cover opacity, `translateX`, `translateY`/`translate`,
+and inset `clip-path`; they do not reflow the page. Scale and size transitions
+are not yet implemented.
 
 Guest calls are serialized within the native lane while the UI remains free
 to process input and render. Navigation replaces the lane-owned realm before

@@ -229,6 +229,7 @@ fn export(
     let mut styles = vec![Style::default(); document.nodes.len()];
     let mut text_metrics = vec![TextMetrics::default(); document.nodes.len()];
     let mut hover_colors: Vec<Option<[u8; 4]>> = vec![None; document.nodes.len()];
+    let mut atomic_select = vec![false; document.nodes.len()];
     let mut variables = vec![Variables::default(); document.nodes.len()];
     let mut root_font_size = DEFAULT_FONT_SIZE;
     let mut animation_end_ms = None;
@@ -270,6 +271,8 @@ fn export(
         };
         match &node.kind {
             NodeKind::Element { name, namespace, attrs, .. } => {
+                let single_select = *namespace == rp5::Namespace::Html
+                    && single_line_select(document, id, attrs);
                 // Native button baseline; authored CSS below still wins.
                 if name == "button"
                     || (name == "input"
@@ -350,6 +353,11 @@ fn export(
                     match_dom.set_hover(None);
                     hover_colors[id] = Some(hover_metrics.paint_color(hover_metrics.color));
                 }
+                if single_select {
+                    atomic_select[id] = true;
+                    metrics.whitespace = WhiteSpaceMetric::NoWrap;
+                    contents[id] = false;
+                }
                 if name == "img" {
                     image_style(&mut style, attrs, viewport);
                     // A replaced element always owns its image content box.
@@ -396,6 +404,23 @@ fn export(
     }
     phase("cascade");
 
+    let mut select_infos: Vec<Option<SelectInfo>> = vec![None; document.nodes.len()];
+    let mut select_descendants = vec![false; document.nodes.len()];
+    for id in 0..document.nodes.len() {
+        if !atomic_select[id] {
+            continue;
+        }
+        let options = select_options(document, id);
+        let label = select_label(document, &options).unwrap_or_default();
+        let width_hint = select_width_hint(document, &options, text_metrics[id].font_size);
+        select_infos[id] = Some(SelectInfo { label, width_hint });
+        let mut pending: Vec<_> = document.nodes[id].children.clone();
+        while let Some(child) = pending.pop() {
+            select_descendants[child] = true;
+            pending.extend(document.nodes[child].children.iter().copied());
+        }
+    }
+
     // Anonymous flex line boxes provide a first inline-flow implementation.
     // Word fragments retain their HTML owner while anonymous boxes stay out of the DOM.
     let mut pending = vec![(document.root, false)];
@@ -412,6 +437,23 @@ fn export(
             continue;
         }
         let node = &document.nodes[id];
+        if select_descendants[id] {
+            continue;
+        }
+        if atomic_select[id] {
+            let info = select_infos[id].as_ref().expect("atomic select has display info");
+            let tid = tree.new_leaf_with_context(
+                styles[id].clone(),
+                TextMeasureContext {
+                    text: info.label.clone(),
+                    metrics: text_metrics[id],
+                    width_hint: info.width_hint,
+                },
+            )?;
+            owners.insert(tid, id);
+            ids[id].push(tid);
+            continue;
+        }
         match &node.kind {
             NodeKind::Text(text) if !hidden[id] => {
                 for text in text_chunks(text, text_metrics[id].whitespace) {
@@ -437,6 +479,7 @@ fn export(
                         TextMeasureContext {
                             text,
                             metrics: text_metrics[id],
+                            width_hint: 0.0,
                         },
                     )?;
                     owners.insert(tid, id);
@@ -546,6 +589,9 @@ fn export(
                     } else {
                         estimate_text_width(text, metrics.font_size)
                     };
+                    let natural = context
+                        .as_deref()
+                        .map_or(natural, |context| natural.max(context.width_hint));
                     let limit =
                         known_dimensions
                             .width
@@ -661,7 +707,16 @@ fn export(
                         None => None,
                     };
                     let translate_x = translation_x(context.metrics.translate, &fragments);
+                    let translate_y = translation_y(context.metrics.translate, &fragments);
                     let line_height = context.metrics.line_height.used(context.metrics.font_size);
+                    let (text_left, text_top) = if atomic_select[id] {
+                        (
+                            left + box_layout.border.left + box_layout.padding.left,
+                            top + box_layout.border.top + box_layout.padding.top,
+                        )
+                    } else {
+                        (left, top)
+                    };
                     // Pixel snapping must not change the line breaks chosen
                     // during measurement (e.g. 75.6px becoming a 75px box).
                     let text_width = tree.unrounded_layout(tid).size.width;
@@ -671,11 +726,12 @@ fn export(
                         if line.chars().all(is_css_space) {
                             continue;
                         }
-                        let y = top
+                        let y = text_top
+                            + translate_y
                             + line_index as f32 * line_height
                             + (line_height - context.metrics.font_size) / 2.0
                             + context.metrics.font_size * 0.8;
-                        let x = left + translate_x;
+                        let x = text_left + translate_x;
                         let length = estimate_text_width(line, context.metrics.font_size);
                         let link = link_owners[id];
                         if let Some(node) = link_owners[id] {
@@ -683,7 +739,7 @@ fn export(
                                 node,
                                 rect: [
                                     x,
-                                    top + line_index as f32 * line_height,
+                                    text_top + translate_y + line_index as f32 * line_height,
                                     length,
                                     line_height,
                                 ],
@@ -711,6 +767,37 @@ fn export(
                             color,
                             link,
                             hover_color: link.and_then(|node| hover_colors[node]),
+                            clip,
+                        });
+                    }
+                    if atomic_select[id] {
+                        let chevron = "v";
+                        let length = estimate_text_width(chevron, context.metrics.font_size);
+                        let x = (left + box_layout.size.width - box_layout.border.right
+                            - box_layout.padding.right - length + translate_x)
+                            .max(text_left + translate_x);
+                        let y = text_top
+                            + translate_y
+                            + (line_height - context.metrics.font_size) / 2.0
+                            + context.metrics.font_size * 0.8;
+                        let color = context.metrics.paint_color(context.metrics.color);
+                        let [r, g, b, a] = color;
+                        let _ = write!(
+                            text_svg,
+                            "<text x=\"{x}\" y=\"{y}\" font-size=\"{}\" font-family=\"monospace\" fill=\"#{r:02x}{g:02x}{b:02x}\" fill-opacity=\"{}\" xml:space=\"preserve\" textLength=\"{length}\" lengthAdjust=\"spacingAndGlyphs\">{}</text>",
+                            context.metrics.font_size,
+                            f32::from(a) / 255.0,
+                            xml_escape(chevron)
+                        );
+                        text_runs.push(TextRun {
+                            text: chevron.to_owned(),
+                            x,
+                            baseline_y: y,
+                            size_px: context.metrics.font_size,
+                            advance_px: length,
+                            color,
+                            link: None,
+                            hover_color: None,
                             clip,
                         });
                     }
@@ -787,10 +874,11 @@ fn export(
                 };
                 let paint_color = |color| text_metrics[id].paint_color(color);
                 let translate_x = translation_x(text_metrics[id].translate, &fragments);
+                let translate_y = translation_y(text_metrics[id].translate, &fragments);
                 if let Some(rect) = rect {
                     let painted_rect = [
                         rect.left + translate_x,
-                        rect.top,
+                        rect.top + translate_y,
                         rect.width,
                         rect.height,
                     ];
@@ -835,7 +923,7 @@ fn export(
                     for rect in &fragments[id] {
                         let rect = [
                             rect.left + translate_x,
-                            rect.top,
+                            rect.top + translate_y,
                             rect.width,
                             rect.height,
                         ];
@@ -886,7 +974,7 @@ fn export(
             }
         }
         serde_json::to_string_pretty(
-        &serde_json::json!({"engine":"taffy","engine_version":"0.15.0","viewport":{"width":viewport.0,"height":viewport.1},"units":"layout units; non-text CSS lengths map 1:1 for compatibility; SVG uses the same numeric coordinates","page_text_scale":PAGE_TEXT_SCALE,"canvas_color":canvas_color,"default_font_size":DEFAULT_FONT_SIZE,"coordinates":"absolute layout units; right/bottom are rectangle edges, not CSS insets","text_metrics":"synthetic monospace cell metrics: advance is font-size * 6/11; normal line height equals font size; default font size is 22 layout units after page text scaling; no font shaping","limitations":["CSS animations support opacity, translateX and inset clip-path for text and solid paint; other properties and transitions are not implemented","partial opacity is flattened into child paint; isolated group compositing is not implemented","text widths and wrapping use synthetic monospace metrics; no font shaping","dynamic pseudo-classes other than link :hover text color, pseudo-elements, :has and namespace selectors are not implemented","media conditions cover viewport sizes and orientation; device preference queries, named grid lines, automatic grid repetition, cascade layers and supports conditions are not implemented","inline flow uses approximate flex line boxes; nested inline boxes may wrap as a single item; no complete browser default stylesheet"],"unsupported_rule_count":unsupported_rules,"properties_not_used_for_layout":unused,"nodes":rows}),
+        &serde_json::json!({"engine":"taffy","engine_version":"0.15.0","viewport":{"width":viewport.0,"height":viewport.1},"units":"layout units; non-text CSS lengths map 1:1 for compatibility; SVG uses the same numeric coordinates","page_text_scale":PAGE_TEXT_SCALE,"canvas_color":canvas_color,"default_font_size":DEFAULT_FONT_SIZE,"coordinates":"absolute layout units; right/bottom are rectangle edges, not CSS insets","text_metrics":"synthetic monospace cell metrics: advance is font-size * 6/11; normal line height equals font size; default font size is 22 layout units after page text scaling; no font shaping","limitations":["CSS animations support opacity, translateX/translateY and inset clip-path for text and solid paint; scale, other properties and transitions are not implemented","partial opacity is flattened into child paint; isolated group compositing is not implemented","text widths and wrapping use synthetic monospace metrics; no font shaping","dynamic pseudo-classes other than link :hover text color, pseudo-elements, :has and namespace selectors are not implemented","media conditions cover viewport sizes and orientation; device preference queries, named grid lines, automatic grid repetition, cascade layers and supports conditions are not implemented","inline flow uses approximate flex line boxes; nested inline boxes may wrap as a single item; no complete browser default stylesheet"],"unsupported_rule_count":unsupported_rules,"properties_not_used_for_layout":unused,"nodes":rows}),
     )?
     } else {
         String::new()
@@ -1079,12 +1167,20 @@ struct ClipRef {
 #[derive(Clone, Copy)]
 struct TranslateRef {
     owner: HtmlId,
-    value: MotionLength,
+    x: MotionLength,
+    y: MotionLength,
 }
 
 struct TextMeasureContext {
     text: String,
     metrics: TextMetrics,
+    width_hint: f32,
+}
+
+#[derive(Clone)]
+struct SelectInfo {
+    label: String,
+    width_hint: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -1305,7 +1401,10 @@ fn apply_css<'a>(
             Property::Opacity(value) => opacity_winner = Some(value.0),
             Property::ClipPath(value, _) => clip_winner = Some(super::css::clip_value(value)),
             Property::Transform(value, _) => {
-                translate_winner = super::css::transform_translate_x(value);
+                let motion = super::css::transform_motion(value);
+                if motion.translate_x.is_some() || motion.translate_y.is_some() {
+                    translate_winner = Some(motion);
+                }
             }
             Property::Animation(animations, _) => {
                 pending_animations.clear();
@@ -1399,7 +1498,8 @@ fn apply_css<'a>(
     }
     let mut own_opacity = opacity_winner.unwrap_or(1.0).clamp(0.0, 1.0);
     let mut own_clip = clip_winner;
-    let mut own_translate = translate_winner;
+    let mut own_translate_x = translate_winner.and_then(|motion| motion.translate_x);
+    let mut own_translate_y = translate_winner.and_then(|motion| motion.translate_y);
     for animation in pending_animations {
         if !animation.running {
             continue;
@@ -1425,7 +1525,8 @@ fn apply_css<'a>(
             animation.fills_forwards,
             own_opacity,
             own_clip.unwrap_or(ClipValue::None),
-            own_translate.unwrap_or(MotionLength::Px(0.0)),
+            own_translate_x.unwrap_or(MotionLength::Px(0.0)),
+            own_translate_y.unwrap_or(MotionLength::Px(0.0)),
         ) {
             if let Some(opacity) = sample.opacity {
                 own_opacity = opacity;
@@ -1434,7 +1535,10 @@ fn apply_css<'a>(
                 own_clip = Some(clip_path);
             }
             if let Some(translate_x) = sample.translate_x {
-                own_translate = Some(translate_x);
+                own_translate_x = Some(translate_x);
+            }
+            if let Some(translate_y) = sample.translate_y {
+                own_translate_y = Some(translate_y);
             }
         }
     }
@@ -1444,8 +1548,12 @@ fn apply_css<'a>(
     if let Some(ClipValue::Inset(inset)) = own_clip {
         text_metrics.clip = Some(ClipRef { owner: id, inset });
     }
-    if let Some(value) = own_translate {
-        text_metrics.translate = Some(TranslateRef { owner: id, value });
+    if own_translate_x.is_some() || own_translate_y.is_some() {
+        text_metrics.translate = Some(TranslateRef {
+            owner: id,
+            x: own_translate_x.unwrap_or(MotionLength::Px(0.0)),
+            y: own_translate_y.unwrap_or(MotionLength::Px(0.0)),
+        });
     }
     if let Some(value) = color_winner {
         if let Ok(lightningcss::values::color::CssColor::RGBA(value)) = value.to_rgb() {
@@ -2361,6 +2469,73 @@ fn has_class(attrs: &[rp5::Attribute], class: &str) -> bool {
             && attr.value.split_ascii_whitespace().any(|name| name == class)
     })
 }
+
+fn single_line_select(document: &Document, id: HtmlId, attrs: &[rp5::Attribute]) -> bool {
+    if document.name(id) != "select" {
+        return false;
+    }
+    if attrs
+        .iter()
+        .any(|attr| attr.namespace.is_none() && attr.name == "multiple")
+    {
+        return false;
+    }
+    !attrs.iter().any(|attr| {
+        attr.namespace.is_none()
+            && attr.name == "size"
+            && attr.value.trim().parse::<usize>().is_ok_and(|size| size > 1)
+    })
+}
+
+fn select_options(document: &Document, id: HtmlId) -> Vec<HtmlId> {
+    let mut options = Vec::new();
+    let mut pending: Vec<_> = document.nodes[id].children.iter().rev().copied().collect();
+    while let Some(node) = pending.pop() {
+        if document.name(node) == "option" {
+            options.push(node);
+        }
+        pending.extend(document.nodes[node].children.iter().rev().copied());
+    }
+    options
+}
+
+fn option_label(document: &Document, id: HtmlId) -> String {
+    if let Some(attrs) = document.element(id).map(|(_, _, attrs)| attrs)
+        && let Some(label) = attrs
+            .iter()
+            .find(|attr| attr.namespace.is_none() && attr.name == "label")
+            .map(|attr| attr.value.trim())
+            .filter(|label| !label.is_empty())
+    {
+        return label.to_owned();
+    }
+    document.text_content(id).trim().to_owned()
+}
+
+fn select_label(document: &Document, options: &[HtmlId]) -> Option<String> {
+    let option = options
+        .iter()
+        .copied()
+        .find(|&node| {
+            document
+                .element(node)
+                .is_some_and(|(_, _, attrs)| {
+                    attrs
+                        .iter()
+                        .any(|attr| attr.namespace.is_none() && attr.name == "selected")
+                })
+        })
+        .or_else(|| options.first().copied())?;
+    Some(option_label(document, option))
+}
+
+fn select_width_hint(document: &Document, options: &[HtmlId], font_size: f32) -> f32 {
+    let content = options
+        .iter()
+        .map(|&option| estimate_text_width(&option_label(document, option), font_size))
+        .fold(0.0_f32, f32::max);
+    content + estimate_text_width("v", font_size) + font_size * 0.5
+}
 fn text_chunks(text: &str, whitespace: WhiteSpaceMetric) -> Vec<String> {
     if matches!(
         whitespace,
@@ -2493,7 +2668,18 @@ fn translation_x(translate: Option<TranslateRef>, fragments: &[Vec<BoxRect>]) ->
         return 0.0;
     };
     BoxRect::bounds(fragments)
-        .map_or(0.0, |reference| translate.value.resolve(reference.width))
+        .map_or(0.0, |reference| translate.x.resolve(reference.width))
+}
+
+fn translation_y(translate: Option<TranslateRef>, fragments: &[Vec<BoxRect>]) -> f32 {
+    let Some(translate) = translate else {
+        return 0.0;
+    };
+    let Some(fragments) = fragments.get(translate.owner) else {
+        return 0.0;
+    };
+    BoxRect::bounds(fragments)
+        .map_or(0.0, |reference| translate.y.resolve(reference.height))
 }
 fn xml_escape(text: &str) -> String {
     text.replace('&', "&amp;")

@@ -68,11 +68,18 @@ pub(super) enum ClipValue {
     Inset(ClipInset),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct TransformMotion {
+    pub translate_x: Option<MotionLength>,
+    pub translate_y: Option<MotionLength>,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PaintSample {
     pub opacity: Option<f32>,
     pub clip_path: Option<ClipValue>,
     pub translate_x: Option<MotionLength>,
+    pub translate_y: Option<MotionLength>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -81,6 +88,7 @@ struct PaintKeyframe {
     opacity: Option<f32>,
     clip_path: Option<ClipValue>,
     translate_x: Option<MotionLength>,
+    translate_y: Option<MotionLength>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -280,6 +288,7 @@ impl Css {
                     frame.opacity.is_some()
                         || frame.clip_path.is_some()
                         || frame.translate_x.is_some()
+                        || frame.translate_y.is_some()
                 })
         })
     }
@@ -299,6 +308,7 @@ impl Css {
         base_opacity: f32,
         base_clip: ClipValue,
         base_translate_x: MotionLength,
+        base_translate_y: MotionLength,
     ) -> Option<PaintSample> {
         use lightningcss::properties::animation::AnimationDirection;
 
@@ -343,6 +353,7 @@ impl Css {
             base_opacity,
             base_clip,
             base_translate_x,
+            base_translate_y,
         ))
     }
 
@@ -609,7 +620,9 @@ fn collect_keyframes(
                                     frame.clip_path = Some(clip_value(value));
                                 }
                                 Property::Transform(value, _) => {
-                                    frame.translate_x = transform_translate_x(value);
+                                    let motion = transform_motion(value);
+                                    frame.translate_x = motion.translate_x;
+                                    frame.translate_y = motion.translate_y;
                                 }
                                 _ => {}
                             }
@@ -626,6 +639,9 @@ fn collect_keyframes(
                             }
                             if frame.translate_x.is_some() {
                                 existing.translate_x = frame.translate_x;
+                            }
+                            if frame.translate_y.is_some() {
+                                existing.translate_y = frame.translate_y;
                             }
                         } else {
                             frames.push(frame);
@@ -681,23 +697,31 @@ pub(super) fn clip_value(value: &lightningcss::properties::masking::ClipPath<'_>
     })
 }
 
-pub(super) fn transform_translate_x(
+pub(super) fn transform_motion(
     value: &lightningcss::properties::transform::TransformList,
-) -> Option<MotionLength> {
+) -> TransformMotion {
     use lightningcss::properties::transform::Transform;
     use lightningcss::values::length::LengthValue;
     use lightningcss::values::percentage::DimensionPercentage;
 
-    let [Transform::TranslateX(value)] = value.0.as_slice() else {
-        return None;
-    };
-    match value {
+    let length = |value: &DimensionPercentage<LengthValue>| match value {
         DimensionPercentage::Percentage(value) => Some(MotionLength::Percent(value.0 as f32)),
-        DimensionPercentage::Dimension(LengthValue::Px(value)) => {
-            Some(MotionLength::Px(*value as f32))
-        }
+        DimensionPercentage::Dimension(LengthValue::Px(value)) => Some(MotionLength::Px(*value as f32)),
         _ => None,
+    };
+    let mut motion = TransformMotion::default();
+    for transform in &value.0 {
+        match transform {
+            Transform::TranslateX(value) => motion.translate_x = length(value),
+            Transform::TranslateY(value) => motion.translate_y = length(value),
+            Transform::Translate(x, y) | Transform::Translate3d(x, y, _) => {
+                motion.translate_x = length(x);
+                motion.translate_y = length(y);
+            }
+            _ => {}
+        }
     }
+    motion
 }
 
 fn sample_paint(
@@ -707,6 +731,7 @@ fn sample_paint(
     base_opacity: f32,
     base_clip: ClipValue,
     base_translate_x: MotionLength,
+    base_translate_y: MotionLength,
 ) -> PaintSample {
     PaintSample {
         opacity: sample_channel(
@@ -732,6 +757,14 @@ fn sample_paint(
             timing,
             base_translate_x,
             |frame| frame.translate_x,
+            interpolate_motion_length,
+        ),
+        translate_y: sample_channel(
+            frames,
+            progress,
+            timing,
+            base_translate_y,
+            |frame| frame.translate_y,
             interpolate_motion_length,
         ),
     }

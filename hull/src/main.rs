@@ -1411,6 +1411,7 @@ const START_PAGE_HTML: &str = r#"<!doctype html>
   .sub { width: 100%; color: #8c96a8; font-size: 14px; margin-bottom: 28px; }
   form { display: flex; align-items: center; justify-content: center; }
   input[type="text"] { width: 320px; padding: 10px 14px; font-size: 15px; border: 1px solid #303644; border-radius: 6px; background: #171b22; color: #e8ecf2; }
+  select { box-sizing: border-box; width: 150px; padding: 10px 14px; font-size: 15px; margin-left: 8px; border: 1px solid #303644; border-radius: 6px; background: #171b22; color: #e8ecf2; }
   button { padding: 10px 18px; font-size: 15px; margin-left: 8px; border: 0; border-radius: 6px; background: #3b82f6; color: #fff; cursor: pointer; }
   .links { width: 100%; display: flex; justify-content: center; gap: 20px; margin-top: 24px; font-size: 13px; color: #8c96a8; }
   .links a { color: #7aa7ff; margin: 0; text-decoration: none; }
@@ -1426,6 +1427,11 @@ const START_PAGE_HTML: &str = r#"<!doctype html>
   <div class="sub">Embedded start page (no JavaScript)</div>
   <form action="https://html.duckduckgo.com/html/" method="get">
     <input type="text" name="q" placeholder="Search the web (DuckDuckGo HTML)..." autofocus>
+    <select aria-label="Search provider">
+      <option>Google</option>
+      <option>DuckDuckGo</option>
+      <option>OpenAI</option>
+    </select>
     <button type="submit">Search</button>
   </form>
   <div class="links">

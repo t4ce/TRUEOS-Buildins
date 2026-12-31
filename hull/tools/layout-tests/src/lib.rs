@@ -664,6 +664,29 @@ mod tests {
         assert!((output.image_boxes[0].rect[3] - 20.0).abs() < 1.0);
     }
 
+    #[test]
+    fn single_line_select_keeps_options_out_of_taffy_and_paints_one_label() {
+        let (document, output) = export(
+            "<select style='width:150px;min-height:34px;padding:7px 9px'><option>Rust</option><option selected>TypeScript</option><option>Plain Text</option></select>",
+            "",
+        );
+        let select = (0..document.nodes.len())
+            .find(|&id| document.name(id) == "select")
+            .unwrap();
+        let options: Vec<_> = (0..document.nodes.len())
+            .filter(|&id| document.name(id) == "option")
+            .collect();
+        assert_eq!(options.len(), 3);
+        assert!(output.node_rects[select].is_some());
+        assert!(options.iter().all(|&id| output.node_rects[id].is_none()));
+        let texts: Vec<_> = output.text_runs.iter().map(|run| run.text.as_str()).collect();
+        assert!(texts.contains(&"TypeScript"));
+        assert!(texts.contains(&"v"));
+        assert!(!texts.contains(&"Rust"));
+        assert!(!texts.contains(&"Plain Text"));
+        assert!(output.node_rects[select].unwrap()[3] <= 60.0);
+    }
+
     fn node<'a>(
         doc: &rp5::Document,
         result: &'a serde_json::Value,
@@ -934,6 +957,29 @@ mod tests {
         );
         assert_eq!(finished.animation_end_ms, Some(1500.0));
         assert!(finished.svg.contains("\u{2588}\u{2591}\u{2592}\u{2593}"));
+    }
+    #[test]
+    fn translate_y_animation_moves_solid_paint_and_text_without_reflow() {
+        let doc = rp5::parse("<div id='panel'><span id='label'>X</span></div>");
+        let mut css = css::Css::default();
+        css.add_sheet(
+            lightningcss::stylesheet::StyleSheet::parse(
+                "#panel{width:100px;height:40px;background:red;transform:translate(-4px,-10px);animation:drop 1s linear forwards}\n@keyframes drop{from{transform:translate(-4px,-10px)}to{transform:translate(0px,10px)}}",
+                Default::default(),
+            )
+            .unwrap()
+            .into_owned(),
+        );
+        let start = layout::compute_at(&doc, &css, (1280, 720), 0.0).unwrap();
+        let end = layout::compute_at(&doc, &css, (1280, 720), 1000.0).unwrap();
+        assert_eq!(start.background_quads.len(), 1);
+        assert_eq!(end.background_quads.len(), 1);
+        let start_run = start.text_runs.iter().find(|run| run.text == "X").unwrap();
+        let end_run = end.text_runs.iter().find(|run| run.text == "X").unwrap();
+        assert!(end_run.x > start_run.x);
+        assert!((end_run.baseline_y - start_run.baseline_y - 20.0).abs() < 0.01);
+        assert!((end.background_quads[0].rect[1] - start.background_quads[0].rect[1] - 20.0).abs() < 0.01);
+        assert_eq!(end.background_quads[0].rect[3], start.background_quads[0].rect[3]);
     }
     #[test]
     fn titled_links_reserve_both_tooltip_lines_for_the_atlas() {
