@@ -285,6 +285,7 @@ impl Resolver {
             Some(page.media.clone()),
             state,
             None,
+            Default::default(),
         )?;
         engine.eval(
             include_bytes!("javascript_player_kt.js"),

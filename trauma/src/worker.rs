@@ -163,10 +163,11 @@ mod executor {
         url: transport::Url,
         referrer: Option<String>,
         body: Option<Vec<u8>>,
+        document: bool,
     }
 
     fn fetch_request(job: Job) -> Result<FetchRequest, String> {
-        if job.kind != JobKind::Fetch || job.payload.len() < 17 {
+        if job.kind != JobKind::Fetch || job.payload.len() < 18 {
             return Err("invalid fetch job".to_string());
         }
         let method = match job.payload[8] {
@@ -174,20 +175,25 @@ mod executor {
             2 => transport::Method::POST,
             _ => return Err("invalid fetch method".to_string()),
         };
+        let document = match job.payload[9] {
+            0 => false,
+            1 => true,
+            _ => return Err("invalid fetch document flag".to_string()),
+        };
         let url_len = usize::from(u16::from_le_bytes(
-            job.payload[9..11].try_into().expect("fetch URL length"),
+            job.payload[10..12].try_into().expect("fetch URL length"),
         ));
         let referrer_len = usize::from(u16::from_le_bytes(
-            job.payload[11..13]
+            job.payload[12..14]
                 .try_into()
                 .expect("fetch referrer length"),
         ));
         let body_len = u32::from_le_bytes(
-            job.payload[13..17]
+            job.payload[14..18]
                 .try_into()
                 .expect("fetch body length"),
         ) as usize;
-        let expected = 17usize
+        let expected = 18usize
             .checked_add(url_len)
             .and_then(|len| len.checked_add(referrer_len))
             .and_then(|len| len.checked_add(body_len))
@@ -198,10 +204,11 @@ mod executor {
             || body_len > 1024 * 1024
             || (method == transport::Method::GET && body_len != 0)
             || (method == transport::Method::POST && body_len == 0)
+            || (document && method != transport::Method::GET)
         {
             return Err("invalid fetch frame lengths".to_string());
         }
-        let url = core::str::from_utf8(&job.payload[17..17 + url_len])
+        let url = core::str::from_utf8(&job.payload[18..18 + url_len])
             .map_err(|_| "fetch URL is not UTF-8".to_string())?;
         let url = transport::Url::parse(url).map_err(|_| "invalid fetch URL".to_string())?;
         if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
@@ -212,18 +219,19 @@ mod executor {
         } else {
             Some(
                 core::str::from_utf8(
-                    &job.payload[17 + url_len..17 + url_len + referrer_len],
+                    &job.payload[18 + url_len..18 + url_len + referrer_len],
                 )
                 .map_err(|_| "fetch referrer is not UTF-8".to_string())?
                 .to_string(),
             )
         };
-        let body = (body_len != 0).then(|| job.payload[17 + url_len + referrer_len..].to_vec());
+        let body = (body_len != 0).then(|| job.payload[18 + url_len + referrer_len..].to_vec());
         Ok(FetchRequest {
             method,
             url,
             referrer,
             body,
+            document,
         })
     }
 
@@ -257,13 +265,11 @@ mod executor {
         reply
     }
 
-    async fn fetch_in_memory(request: FetchRequest) -> Vec<u8> {
+    fn fetch_default_headers() -> transport::HeaderMap {
         let mut headers = transport::HeaderMap::new();
         headers.insert(
             transport::header::ACCEPT,
-            transport::header::HeaderValue::from_static(
-                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            ),
+            transport::header::HeaderValue::from_static("*/*"),
         );
         headers.insert(
             transport::header::USER_AGENT,
@@ -273,9 +279,37 @@ mod executor {
             transport::header::ACCEPT_ENCODING,
             transport::header::HeaderValue::from_static("identity"),
         );
+        headers
+    }
+
+    fn fetch_client() -> transport::Client {
+        #[cfg(target_os = "trueos")]
+        {
+            transport::Client::new(fetch_default_headers(), 1)
+        }
+        #[cfg(not(target_os = "trueos"))]
+        {
+            let client = reqwest::Client::builder()
+                .default_headers(fetch_default_headers())
+                .build()
+                .expect("fetch client configuration");
+            reqwest_middleware::ClientBuilder::new(client).build()
+        }
+    }
+
+    fn fetch_request_headers(request: &FetchRequest) -> Result<transport::HeaderMap, i32> {
+        let mut headers = transport::HeaderMap::new();
+        if request.document {
+            headers.insert(
+                transport::header::ACCEPT,
+                transport::header::HeaderValue::from_static(
+                    "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                ),
+            );
+        }
         if let Some(referrer) = request.referrer.as_deref() {
             let Ok(value) = transport::header::HeaderValue::from_str(referrer) else {
-                return reply_failure(-4);
+                return Err(-4);
             };
             headers.insert(transport::header::REFERER, value);
         }
@@ -285,13 +319,17 @@ mod executor {
                 transport::header::HeaderValue::from_static("application/json"),
             );
         }
-        #[cfg(target_os = "trueos")]
-        let client = transport::Client::new(headers.clone(), if request.method == transport::Method::GET { 1 } else { 0 });
-        #[cfg(not(target_os = "trueos"))]
-        let client = reqwest_middleware::ClientBuilder::new(reqwest::Client::new()).build();
+        Ok(headers)
+    }
+
+    async fn fetch_in_memory(request: FetchRequest, client: &transport::Client) -> Vec<u8> {
+        let headers = match fetch_request_headers(&request) {
+            Ok(headers) => headers,
+            Err(code) => return reply_failure(code),
+        };
         let exchange = async {
             let response = transport::send_with_body(
-                &client,
+                client,
                 request.method,
                 request.url,
                 headers,
@@ -447,9 +485,10 @@ mod executor {
         B: Broker,
         A: FnMut(Download, Option<Vec<u8>>) -> DF,
         DF: Future<Output = Status>,
-        G: FnMut(FetchRequest) -> FF,
+        G: FnMut(FetchRequest, &transport::Client) -> FF,
         FF: Future<Output = Vec<u8>>,
     {
+        let fetch_client = fetch_client();
         let mut running = FuturesUnordered::new();
         let mut pending: VecDeque<Planned> = VecDeque::new();
         let mut completed: VecDeque<Completion> = VecDeque::new();
@@ -536,7 +575,7 @@ mod executor {
                             match fetch_request(job) {
                                 Ok(job) => {
                                     println!("Trauma: accepted in-memory fetch {id}");
-                                    let future = fetch_action(job);
+                                    let future = fetch_action(job, &fetch_client);
                                     running.push(Running::Fetch(alloc::boxed::Box::pin(async move {
                                         let reply = future.await;
                                         Completion {
@@ -641,7 +680,7 @@ mod executor {
                     }
                 }
             },
-            |request| fetch_in_memory(request),
+            |request, client| fetch_in_memory(request, client),
         )
         .await
     }
@@ -839,7 +878,7 @@ mod executor {
                         assert!(state.borrow_mut().active.remove(&name));
                         Status::Success
                     }
-                }, |_| async { reply_failure(-4) })
+                }, |_, _| async { reply_failure(-4) })
                 .await
                 .unwrap();
                 let state = state.borrow();
@@ -863,6 +902,7 @@ mod executor {
                 frame.extend_from_slice(&7u64.to_le_bytes());
                 frame.extend_from_slice(&0x55u64.to_le_bytes());
                 frame.push(2);
+                frame.push(0);
                 frame.extend_from_slice(&(url.len() as u16).to_le_bytes());
                 frame.extend_from_slice(&(referrer.len() as u16).to_le_bytes());
                 frame.extend_from_slice(&(body.len() as u32).to_le_bytes());
@@ -879,7 +919,7 @@ mod executor {
                 execute(
                     &mut broker,
                     |_, _| async { panic!("fetch must not enter the file downloader") },
-                    |request| async move {
+                    |request, _| async move {
                         assert_eq!(request.method, transport::Method::POST);
                         assert_eq!(request.url.as_str(), url);
                         assert_eq!(request.referrer.as_deref(), Some(referrer));
@@ -921,7 +961,7 @@ mod executor {
                     assert!(received.is_none());
                     state.borrow_mut().starts += 1;
                     async { Status::Success }
-                }, |_| async { reply_failure(-4) })
+                }, |_, _| async { reply_failure(-4) })
                 .await
                 .unwrap();
                 assert_eq!(state.borrow().starts, 1);
@@ -934,7 +974,7 @@ mod executor {
                 assert!(execute(
                     &mut broker,
                     |_, _| async { Status::Success },
-                    |_| async { reply_failure(-4) },
+                    |_, _| async { reply_failure(-4) },
                 )
                     .await
                     .is_err());

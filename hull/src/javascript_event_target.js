@@ -273,6 +273,7 @@ for(const [name,value] of Object.entries({NONE:0,CAPTURING_PHASE:1,AT_TARGET:2,B
     Object.defineProperty(Event.prototype,name,{value,enumerable:true});
 }
 function dispatchDomRecord(record) {
+    if(receiveFetch(record))return true;
     if(receiveMedia(record))return true;
     if(typeof dispatchDomInputRecord==='function' && dispatchDomInputRecord(record))return true;
     if(record.kind==='__hull_viewport') {

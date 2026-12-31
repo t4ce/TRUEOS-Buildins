@@ -2,9 +2,11 @@
   { "label": "TRUEOS Apps", "url": "https://trueos.eu/apps" },
   { "label": "TRUEOS Files", "url": "http://192.168.178.94/" },
   { "label": "TRUEOS Monaco", "url": "http://192.168.178.94:1011/" },
+  { "label": "Crates.io", "url": "https://crates.io/" },
   { "label": "Google", "url": "https://www.google.de" },
   { "label": "Wikipedia", "url": "https://en.wikipedia.org/wiki/3D_projection" },
   { "label": "Example", "url": "https://example.de/" },
+  { "label": "PeerTube Video", "url": "https://peertube.org/w/fFinNHfanLT7aBEb2B8y4c" },
   { "label": "PeerTube Blender", "url": "https://video.blender.org/" },
   { "label": "PeerTube Browse", "url": "https://joinpeertube.org/browse-content" }
 ]

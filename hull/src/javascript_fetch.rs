@@ -2,20 +2,28 @@
 //!
 //! The guest receives only a ticket handle. Rust validates the resolved URL
 //! before starting I/O, bounds request and response bodies, and reads one
-//! completed body before discarding the native operation.
-use alloc::{borrow::ToOwned, string::{String, ToString}, vec::Vec};
+//! completed body before discarding the native operation. The JavaScript lane
+//! polls on the actor tick and receives receipts instead of running its own
+//! setTimeout polling loop.
+use alloc::{rc::Rc, string::{String, ToString}, vec::Vec};
+use core::cell::RefCell;
 
 use super::{DomResult, Gateway, failure};
 use serde_json::{Value, json};
 use url::Url;
 
+use crate::execution::{Duration, Instant};
+
 const MAX_FETCHES: usize = 8;
 const MAX_REQUESTS: usize = 64;
 const MAX_REQUEST_BODY: usize = 1024 * 1024;
 const MAX_RESPONSE_BODY: usize = 1024 * 1024;
+const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub(super) type SharedFetch = Rc<RefCell<FetchState>>;
 
 #[derive(Default)]
-pub(super) struct FetchState {
+pub(crate) struct FetchState {
     tickets: Vec<Ticket>,
     requests: usize,
     fetch: crate::fetch::Client,
@@ -26,6 +34,7 @@ struct Ticket {
     operation: u32,
     url: String,
     json_response: bool,
+    deadline: Instant,
 }
 
 impl FetchState {
@@ -49,16 +58,30 @@ impl FetchState {
 }
 
 pub(super) fn start(gateway: &mut Gateway, method: &str, url: &str, body: &str) -> DomResult<Value> {
-    if gateway.fetch.requests >= MAX_REQUESTS {
+    let page_url = gateway.page_url.clone();
+    start_fetch(&mut gateway.fetch.borrow_mut(), &page_url, method, url, body)
+}
+
+fn start_fetch(
+    fetch: &mut FetchState,
+    page_url: &str,
+    method: &str,
+    url: &str,
+    body: &str,
+) -> DomResult<Value> {
+    if fetch.requests >= MAX_REQUESTS {
         return Err(failure(
             "QuotaExceededError",
             "Page fetch request budget exceeded",
         ));
     }
-    if gateway.fetch.tickets.len() >= MAX_FETCHES {
-        return Err(failure("QuotaExceededError", "Too many active page fetches"));
+    if fetch.tickets.len() >= MAX_FETCHES {
+        return Err(failure(
+            "QuotaExceededError",
+            "Too many active page fetches",
+        ));
     }
-    let page = Url::parse(&gateway.page_url)
+    let page = Url::parse(page_url)
         .map_err(|_| failure("SecurityError", "Page origin is unavailable"))?;
     let target = Url::parse(url)
         .map_err(|_| failure("TypeError", "fetch requires an absolute HTTP(S) URL"))?;
@@ -74,10 +97,7 @@ pub(super) fn start(gateway: &mut Gateway, method: &str, url: &str, body: &str) 
     }
     let method = method.to_ascii_uppercase();
     let (operation, json_response) = match method.as_str() {
-        "GET" if body.is_empty() => (
-            gateway.fetch.fetch.get(target.as_str()),
-            false,
-        ),
+        "GET" if body.is_empty() => (fetch.fetch.get(target.as_str()), false),
         "POST" => {
             if body.is_empty() || body.len() > MAX_REQUEST_BODY {
                 return Err(failure(
@@ -91,10 +111,7 @@ pub(super) fn start(gateway: &mut Gateway, method: &str, url: &str, body: &str) 
                     "Page POST currently requires a JSON body",
                 ));
             }
-            (
-                gateway.fetch.fetch.post_json(target.as_str(), body),
-                true,
-            )
+            (fetch.fetch.post_json(target.as_str(), body), true)
         }
         "GET" => {
             return Err(failure(
@@ -115,51 +132,89 @@ pub(super) fn start(gateway: &mut Gateway, method: &str, url: &str, body: &str) 
             alloc::format!("Network request could not start: {code}"),
         )
     })?;
-    gateway.fetch.requests += 1;
-    let handle = gateway.fetch.requests as u32;
-    gateway.fetch.tickets.push(Ticket {
+    fetch.requests += 1;
+    let handle = fetch.requests as u32;
+    fetch.tickets.push(Ticket {
         handle,
         operation,
         url: target.to_string(),
         json_response,
+        deadline: Instant::now() + FETCH_TIMEOUT,
     });
     Ok(json!(handle))
 }
 
-pub(super) fn poll(gateway: &mut Gateway, handle: u32) -> DomResult<Value> {
-    let Some(ticket) = gateway.fetch.ticket(handle) else {
-        return Ok(json!({"ok":false,"error":"fetch handle is no longer active"}));
+pub(super) fn poll_tickets(fetch: &mut FetchState, now: Instant) -> Vec<Value> {
+    let handles: Vec<u32> = fetch
+        .tickets
+        .iter()
+        .map(|ticket| ticket.handle)
+        .collect();
+    let mut receipts = Vec::new();
+    for handle in handles {
+        if let Some(receipt) = settle(fetch, handle, now) {
+            receipts.push(receipt);
+        }
+    }
+    receipts
+}
+
+fn settle(fetch: &mut FetchState, handle: u32, now: Instant) -> Option<Value> {
+    let (operation, json_response, deadline, url) = {
+        let ticket = fetch.ticket(handle)?;
+        (
+            ticket.operation,
+            ticket.json_response,
+            ticket.deadline,
+            ticket.url.clone(),
+        )
     };
-    match gateway.fetch.fetch.result_len(ticket.operation) {
-        Err(-8) => return Ok(json!({"pending":true})),
+    match fetch.fetch.result_len(operation) {
+        Err(-8) => {
+            if now < deadline {
+                return None;
+            }
+            fetch.remove(handle);
+            let _ = fetch.fetch.discard(operation);
+            return Some(receipt_error(handle, "Page fetch timed out"));
+        }
         Err(code) => {
-            let ticket = gateway.fetch.remove(handle).expect("ticket disappeared");
-            let _ = gateway.fetch.fetch.discard(ticket.operation);
-            return Ok(json!({"ok":false,"error":alloc::format!("Network request failed: {code}")}));
+            fetch.remove(handle);
+            let _ = fetch.fetch.discard(operation);
+            return Some(receipt_error(
+                handle,
+                &alloc::format!("Network request failed: {code}"),
+            ));
         }
         Ok(length) if length > MAX_RESPONSE_BODY => {
-            let ticket = gateway.fetch.remove(handle).expect("ticket disappeared");
-            let _ = gateway.fetch.fetch.discard(ticket.operation);
-            return Ok(json!({"ok":false,"error":"Response exceeds the 1 MiB page fetch budget"}));
+            fetch.remove(handle);
+            let _ = fetch.fetch.discard(operation);
+            return Some(receipt_error(
+                handle,
+                "Response exceeds the 1 MiB page fetch budget",
+            ));
         }
         Ok(_) => {}
     }
-    let ticket = gateway.fetch.remove(handle).expect("ticket disappeared");
-    let status = gateway.fetch.fetch.status(ticket.operation).unwrap_or(200);
-    let response_content_type = gateway.fetch.fetch.content_type(ticket.operation).unwrap_or_default();
-    let final_url = gateway.fetch.fetch.final_url(ticket.operation).unwrap_or(ticket.url);
-    let bytes = gateway.fetch.fetch.read(ticket.operation);
-    let _ = gateway.fetch.fetch.discard(ticket.operation);
-    let bytes = bytes.map_err(|code| {
-        failure(
-            "NetworkError",
-            alloc::format!("Network response could not be read: {code}"),
-        )
-    })?;
+    fetch.remove(handle);
+    let status = fetch.fetch.status(operation).unwrap_or(200);
+    let response_content_type = fetch.fetch.content_type(operation).unwrap_or_default();
+    let final_url = fetch.fetch.final_url(operation).unwrap_or(url);
+    let bytes = fetch.fetch.read(operation);
+    let _ = fetch.fetch.discard(operation);
+    let bytes = match bytes {
+        Ok(bytes) => bytes,
+        Err(code) => {
+            return Some(receipt_error(
+                handle,
+                &alloc::format!("Network response could not be read: {code}"),
+            ));
+        }
+    };
     let body = String::from_utf8_lossy(&bytes).into_owned();
     let content_type = if !response_content_type.is_empty() {
         response_content_type
-    } else if ticket.json_response
+    } else if json_response
         || body.trim_start().starts_with('{')
         || body.trim_start().starts_with('[')
     {
@@ -167,22 +222,27 @@ pub(super) fn poll(gateway: &mut Gateway, handle: u32) -> DomResult<Value> {
     } else {
         "text/plain".to_owned()
     };
-    Ok(json!({
-        "ok":true,
+    Some(json!({
+        "kind": "__hull_fetch_receipt",
+        "handle": handle,
+        "transportOk": true,
         "ok": (200..300).contains(&status),
-        "status":status,
+        "status": status,
         "statusText": if (200..300).contains(&status) { "OK" } else { "" },
-        "url":final_url,
-        "contentType":content_type,
-        "body":body,
+        "url": final_url,
+        "contentType": content_type,
+        "body": body,
     }))
 }
 
-pub(super) fn cancel(gateway: &mut Gateway, handle: u32) -> Value {
-    if let Some(ticket) = gateway.fetch.remove(handle) {
-        let _ = gateway.fetch.fetch.discard(ticket.operation);
-    }
-    Value::Null
+fn receipt_error(handle: u32, message: &str) -> Value {
+    json!({
+        "kind": "__hull_fetch_receipt",
+        "handle": handle,
+        "transportOk": false,
+        "ok": false,
+        "error": message,
+    })
 }
 
 fn same_origin(a: &Url, b: &Url) -> bool {

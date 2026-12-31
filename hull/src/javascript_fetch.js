@@ -1,3 +1,4 @@
+    const fetchPending = new Map();
     class ResponseHeaders {
         constructor(contentType){this._contentType=contentType||'';}
         get(name){return string(name).toLowerCase()==='content-type'?(this._contentType||null):null;}
@@ -33,25 +34,15 @@
             let handle;
             try{handle=request('fetchStart',method,target,body);}
             catch(error){reject(error);return;}
-            let finished=false;
-            const deadline=performance.now()+30000;
-            const poll=()=>{
-                if(finished)return;
-                let state;
-                try{state=request('fetchPoll',handle);}
-                catch(error){finished=true;reject(error);return;}
-                if(state&&state.pending){
-                    if(performance.now()>=deadline){
-                        finished=true;
-                        try{request('fetchCancel',handle);}catch(_){}
-                        reject(new TypeError('Page fetch timed out'));
-                    }else setTimeout(poll,16);
-                    return;
-                }
-                finished=true;
-                if(!state||!state.ok){reject(new TypeError(state&&state.error?state.error:'Page fetch failed'));return;}
-                resolve(new Response(state));
-            };
-            poll();
+            fetchPending.set(handle,{resolve,reject});
         });
+    }
+    function receiveFetch(record){
+        if(record.kind!=='__hull_fetch_receipt')return false;
+        const pending=fetchPending.get(record.handle);
+        if(!pending)return true;
+        fetchPending.delete(record.handle);
+        if(!record.transportOk||record.error){pending.reject(new TypeError(record.error||'Page fetch failed'));return true;}
+        pending.resolve(new Response(record));
+        return true;
     }

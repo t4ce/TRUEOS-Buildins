@@ -46,7 +46,7 @@ struct Operation {
 #[cfg(target_os = "trueos")]
 enum Stage {
     Submitting(Pin<Box<dyn Future<Output = Result<(), i32>>>>),
-    Awaiting,
+    Awaiting(Option<Pin<Box<dyn Future<Output = Result<Vec<u8>, i32>>>>>),
     Ready(Result<Reply, i32>),
 }
 
@@ -64,6 +64,7 @@ impl Client {
     fn start(
         &mut self,
         method: u8,
+        document: bool,
         url: &str,
         referrer: Option<&str>,
         body: &[u8],
@@ -75,6 +76,7 @@ impl Client {
             || body.len() > MAX_REQUEST_BODY
             || (method == 1 && !body.is_empty())
             || (method == 2 && body.is_empty())
+            || (document && method != 1)
         {
             return Err(-4);
         }
@@ -87,9 +89,10 @@ impl Client {
             }
         };
         let referrer = referrer.unwrap_or("");
-        let mut payload = Vec::with_capacity(17 + url.len() + referrer.len() + body.len());
+        let mut payload = Vec::with_capacity(18 + url.len() + referrer.len() + body.len());
         payload.extend_from_slice(&token.to_le_bytes());
         payload.push(method);
+        payload.push(u8::from(document));
         payload.extend_from_slice(&(url.len() as u16).to_le_bytes());
         payload.extend_from_slice(&(referrer.len() as u16).to_le_bytes());
         payload.extend_from_slice(&(body.len() as u32).to_le_bytes());
@@ -107,15 +110,19 @@ impl Client {
     }
 
     pub fn get(&mut self, url: &str) -> Result<u32, i32> {
-        self.start(1, url, None, &[])
+        self.start(1, false, url, None, &[])
+    }
+
+    pub fn get_document(&mut self, url: &str) -> Result<u32, i32> {
+        self.start(1, true, url, None, &[])
     }
 
     pub fn get_with_referrer(&mut self, url: &str, referrer: &str) -> Result<u32, i32> {
-        self.start(1, url, Some(referrer), &[])
+        self.start(1, false, url, Some(referrer), &[])
     }
 
     pub fn post_json(&mut self, url: &str, body: &str) -> Result<u32, i32> {
-        self.start(2, url, None, body.as_bytes())
+        self.start(2, false, url, None, body.as_bytes())
     }
 
     fn poll(&mut self, handle: u32) -> bool {
@@ -133,7 +140,7 @@ impl Client {
                 .poll(&mut Context::from_waker(Waker::noop()))
             {
                 Poll::Pending => return false,
-                Poll::Ready(Ok(())) => operation.stage = Stage::Awaiting,
+                Poll::Ready(Ok(())) => operation.stage = Stage::Awaiting(None),
                 Poll::Ready(Err(code)) => {
                     let result = Err(code);
                     operation.stage = Stage::Ready(result);
@@ -141,16 +148,20 @@ impl Client {
                 }
             }
         }
-        if matches!(operation.stage, Stage::Awaiting) {
-            let path = format!("vFile:hulldownloads/reply/{}", operation.token);
-            let mut future =
-                Box::pin(async move { trueos::async_fs::read_file(path.as_bytes()).await });
+        if let Stage::Awaiting(pending) = &mut operation.stage {
+            let future = pending.get_or_insert_with(|| {
+                let path = format!("vFile:hulldownloads/reply/{}", operation.token);
+                Box::pin(async move { trueos::async_fs::read_file(path.as_bytes()).await })
+            });
             match future
                 .as_mut()
                 .poll(&mut Context::from_waker(Waker::noop()))
             {
                 Poll::Pending => return false,
-                Poll::Ready(Ok(bytes)) if bytes == b"W" => return false,
+                Poll::Ready(Ok(bytes)) if bytes == b"W" => {
+                    *pending = None;
+                    return false;
+                }
                 Poll::Ready(Ok(bytes)) => {
                     let result = decode_reply(&bytes);
                     operation.stage = Stage::Ready(result);
@@ -298,6 +309,9 @@ fn decode_reply(bytes: &[u8]) -> Result<Reply, i32> {
 #[cfg(not(target_os = "trueos"))]
 impl Client {
     pub fn get(&mut self, url: &str) -> Result<u32, i32> {
+        trueos::netfs::fetch_bytes_happy_eyeballs(url.as_bytes())
+    }
+    pub fn get_document(&mut self, url: &str) -> Result<u32, i32> {
         trueos::netfs::fetch_bytes_happy_eyeballs(url.as_bytes())
     }
     pub fn get_with_referrer(&mut self, url: &str, referrer: &str) -> Result<u32, i32> {

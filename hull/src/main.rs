@@ -783,7 +783,7 @@ impl Hull {
     fn start_page(&mut self, url: String) {
         self.ide_preview = None;
         if let Some(operation) = self.download.take() { let _ = self.fetch.discard(operation); }
-        let download = self.fetch.get(&url);
+        let download = self.fetch.get_document(&url);
         match download {
             Ok(operation) => {
                 if let Some(window) = &self.window {

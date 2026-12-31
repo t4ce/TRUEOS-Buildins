@@ -5,6 +5,7 @@ use alloc::rc::Rc;
 use alloc::sync::Arc;
 use core::cell::{Cell, RefCell};
 
+use crate::execution::Instant;
 use hull_quickjs::Engine;
 use rp5::{Attribute, Document, Namespace, NodeKind};
 use serde_json::{Value, json};
@@ -31,6 +32,8 @@ mod range_api;
 mod geometry;
 #[path = "javascript_fetch.rs"]
 mod fetch_runtime;
+
+pub(super) type SharedFetch = fetch_runtime::SharedFetch;
 
 pub(super) fn install_url_with_timers(engine: &mut Engine, timers:Option<timers::SharedTimers>)->Result<(),String>{url_api::install_with_timers(engine,timers)}
 pub(super) fn install_url_only(engine: &mut Engine) -> Result<(), String> {
@@ -153,8 +156,9 @@ pub(super) fn install_for_page_with_cookies(
     media:Option<media::SharedMedia>,
     script_state: SharedScriptState,
     css_snapshot: Option<SharedCssSnapshot>,
+    fetch: SharedFetch,
 ) -> Result<(), String> {
-    install_gateway_with_scripts(engine, document, window, current_script, page_url, cookies,timers,media,script_state,css_snapshot)
+    install_gateway_with_scripts(engine, document, window, current_script, page_url, cookies,timers,media,script_state,css_snapshot,fetch)
 }
 
 fn install_gateway(
@@ -167,13 +171,13 @@ fn install_gateway(
     timers:Option<timers::SharedTimers>,
     media:Option<media::SharedMedia>,
 ) -> Result<(), String> {
-    install_gateway_with_scripts(engine, document, window, current_script, page_url, cookies, timers, media, Default::default(), None)
+    install_gateway_with_scripts(engine, document, window, current_script, page_url, cookies, timers, media, Default::default(), None, SharedFetch::default())
 }
 fn install_gateway_with_scripts(
     engine: &mut Engine, document: SharedDocument, window: Option<SharedWindowMetrics>,
     current_script: SharedCurrentScript, page_url: &str, cookies: cookies::SharedCookies,
     timers: Option<timers::SharedTimers>, media: Option<media::SharedMedia>, script_state: SharedScriptState,
-    css_snapshot: Option<SharedCssSnapshot>,
+    css_snapshot: Option<SharedCssSnapshot>, fetch: SharedFetch,
 ) -> Result<(), String> {
     let initial_nodes = document.borrow().nodes.len();
     let root = document.borrow().root;
@@ -190,7 +194,7 @@ fn install_gateway_with_scripts(
         script_state,
         css_snapshot,
         geometry: Default::default(),
-        fetch: Default::default(),
+        fetch,
         style_locks:Default::default(),
         initial_nodes,
         mutation_bytes: 0,
@@ -253,6 +257,10 @@ fn input<'a>(request: &'a [Value], index: usize) -> DomResult<&'a str> {
         .ok_or_else(|| failure("TypeError", "Expected a DOM string"))
 }
 
+pub(super) fn poll_fetch_receipts(fetch: &SharedFetch, now: Instant) -> Vec<Value> {
+    fetch_runtime::poll_tickets(&mut fetch.borrow_mut(), now)
+}
+
 fn media_matches(query: &str, metrics: WindowMetrics) -> bool {
     let query = query.trim().to_ascii_lowercase();
     match query.as_str() {
@@ -289,7 +297,7 @@ struct Gateway {
     media:Option<media::SharedMedia>,
     css_snapshot: Option<SharedCssSnapshot>,
     geometry: geometry::GeometryState,
-    fetch: fetch_runtime::FetchState,
+    fetch: SharedFetch,
     cookies: cookies::SharedCookies,
     document: SharedDocument,
     window: Option<SharedWindowMetrics>,
@@ -478,22 +486,6 @@ impl Gateway {
             let url = input(args, 2)?;
             let body = args.get(3).and_then(Value::as_str).unwrap_or("");
             return fetch_runtime::start(self, method, url, body);
-        }
-        if operation == "fetchPoll" {
-            let handle = args
-                .get(1)
-                .and_then(Value::as_u64)
-                .and_then(|id| u32::try_from(id).ok())
-                .ok_or_else(|| failure("TypeError", "Invalid fetch handle"))?;
-            return fetch_runtime::poll(self, handle);
-        }
-        if operation == "fetchCancel" {
-            let handle = args
-                .get(1)
-                .and_then(Value::as_u64)
-                .and_then(|id| u32::try_from(id).ok())
-                .ok_or_else(|| failure("TypeError", "Invalid fetch handle"))?;
-            return Ok(fetch_runtime::cancel(self, handle));
         }
         let id = args
             .get(1)
@@ -1005,7 +997,7 @@ impl Gateway {
 
 impl Drop for Gateway {
     fn drop(&mut self) {
-        self.fetch.close();
+        self.fetch.borrow_mut().close();
     }
 }
 fn qualified_name(attribute: &Attribute) -> String {

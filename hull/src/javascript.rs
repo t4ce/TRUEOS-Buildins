@@ -12,7 +12,8 @@ use trueos::tokio::{
 };
 
 use crate::javascript_dom::{
-    self, SharedCssSnapshot, SharedCurrentScript, SharedDocument, SharedWindowMetrics, WindowMetrics,
+    self, SharedCssSnapshot, SharedCurrentScript, SharedDocument, SharedFetch, SharedWindowMetrics,
+    WindowMetrics,
 };
 use crate::css::CssSnapshot;
 use crate::scripts::ScriptSource;
@@ -163,6 +164,7 @@ struct LocalPage {
     media: javascript_dom::media::SharedMedia,
     script_state: javascript_dom::SharedScriptState,
     media_resolver: Rc<RefCell<media_resolver::Resolver>>,
+    fetch: SharedFetch,
     load_resources: bool,
     window: Option<SharedWindowMetrics>,
     initial_started: Option<Instant>,
@@ -724,6 +726,7 @@ async fn worker(
                     media: Rc::new(RefCell::new(Default::default())),
                     script_state: Rc::new(RefCell::new(Default::default())),
                     media_resolver: Default::default(),
+                    fetch: SharedFetch::default(),
                     window: window
                         .lock()
                         .unwrap()
@@ -798,6 +801,7 @@ async fn worker(
                                 Some(page.media.clone()),
                                 page.script_state.clone(),
                                 Some(css_snapshot.clone()),
+                                page.fetch.clone(),
                             )
                         } else {
                             javascript_dom::install_url_with_timers(&mut value, timers.clone())
@@ -887,6 +891,16 @@ async fn worker(
         let Some(engine) = &mut engine else {
             continue;
         };
+        for receipt in javascript_dom::poll_fetch_receipts(&page.fetch, Instant::now()) {
+            let bytes =
+                serde_json::to_vec(&receipt).expect("bounded fetch receipt serializes");
+            if let Err(error) = engine.dispatch_json(&bytes) {
+                let _ = reports.try_send(Report::JobError {
+                    generation: page.generation,
+                    error,
+                });
+            }
+        }
         if let Some(metrics) = window_update.take() {
             seen_window_revision = metrics.revision;
             let result = engine.dispatch_json(
