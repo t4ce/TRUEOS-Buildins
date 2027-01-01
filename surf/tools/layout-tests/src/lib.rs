@@ -4,6 +4,8 @@ extern crate alloc;
 mod execution;
 #[path = "../../../src/fetch.rs"]
 mod fetch;
+#[path = "../../../src/scene_ir.rs"]
+mod scene_ir;
 extern crate self as trueos;
 pub mod logl {
     use std::cell::RefCell;
@@ -148,6 +150,8 @@ pub mod vshell {
 }
 #[path = "../../../src/layout.rs"]
 mod layout;
+#[cfg(test)]
+mod start_page_tests;
 #[path = "../../../src/links.rs"]
 mod links;
 #[path = "../../../src/selectors.rs"]
@@ -2173,5 +2177,125 @@ mod image_layout_tests {
         // footer is below pageContent and spans full width, never overlapping content
         assert!(footer[1] >= content[1] + content[3]);
         assert_eq!(footer[2], 1200.0);
+    }
+
+    #[test]
+    fn right_floated_boxes_sit_beside_lead_paragraphs_and_stack_on_the_right() {
+        let html = r#"
+            <style>
+                .article { width: 900px; }
+                .hatnote { height: 24px; }
+                .thumb { float: right; clear: right; width: 260px; height: 200px; }
+                .sidebar { float: right; clear: right; width: 260px; height: 300px; }
+                .lead { height: 120px; }
+                .after { clear: both; height: 40px; }
+            </style>
+            <div class="article">
+                <div id="hatnote" class="hatnote"></div>
+                <figure id="thumb" class="thumb"></figure>
+                <div id="sidebar" class="sidebar"></div>
+                <p id="lead" class="lead">Lead paragraph text</p>
+                <div id="after" class="after"></div>
+            </div>
+        "#;
+        let document = rp5::parse(html);
+        let mut css = css::Css::default();
+        css.parse_document(&document, "https://en.wikipedia.org/wiki/3D_projection");
+        let geometry = layout::compute_geometry(
+            &document,
+            &css,
+            (1280, 720),
+            &hashbrown::HashMap::new(),
+        )
+        .unwrap();
+        let rect_of = |target_id: &str| {
+            document
+                .nodes
+                .iter()
+                .enumerate()
+                .find_map(|(id, node)| match &node.kind {
+                    rp5::NodeKind::Element { attrs, .. }
+                        if attrs
+                            .iter()
+                            .any(|attr| attr.name == "id" && attr.value == target_id) =>
+                    {
+                        geometry.rects[id]
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let hatnote = rect_of("hatnote");
+        let thumb = rect_of("thumb");
+        let sidebar = rect_of("sidebar");
+        let lead = rect_of("lead");
+        let after = rect_of("after");
+
+        // hatnote stays full-width above the float row
+        assert_eq!(hatnote[2], 900.0);
+        // lead paragraph sits on the left beside the right-floated rail
+        assert_eq!(lead[0], hatnote[0]);
+        assert!(lead[0] + lead[2] <= thumb[0] + 0.5);
+        // thumb and sidebar stack vertically on the right
+        assert!(thumb[0] >= lead[0] + lead[2] - 0.5);
+        assert_eq!(thumb[2], 260.0);
+        assert_eq!(sidebar[0], thumb[0]);
+        assert!(sidebar[1] >= thumb[1] + thumb[3] - 0.5);
+        // clear: both sits below the taller right rail
+        assert!(after[1] >= sidebar[1] + sidebar[3] - 0.5);
+    }
+
+    #[test]
+    fn compiled_scene_ir_round_trips_verifies_and_culls_by_scroll_band() {
+        let html = r#"
+            <style>
+                body { margin: 0; }
+                .top { height: 200px; background: #eee; }
+                .spacer { height: 2000px; }
+                .bottom { height: 200px; background: #ddd; }
+            </style>
+            <div class="top">Header Alpha</div>
+            <div class="spacer"></div>
+            <div class="bottom">Footer Omega</div>
+        "#;
+        let document = rp5::parse(html);
+        let mut css = css::Css::default();
+        css.parse_document(&document, "https://example.com/");
+        let export = layout::compute_for_render(&document, &css, (1280, 720)).unwrap();
+        let content_hash = scene_ir::fnv1a64(html.as_bytes());
+        let compiled = scene_ir::CompiledScene::from_export(&export, (1280, 720), content_hash);
+        assert_eq!(compiled.verify(), Ok(()));
+
+        // Round-trip binary serialization + verification
+        let bytes = compiled.to_bytes();
+        let decoded = scene_ir::CompiledScene::from_bytes(&bytes).expect("valid IR decodes");
+        assert_eq!(decoded, compiled);
+
+        // Tampered payload must be rejected by checksum verification
+        let mut tampered = bytes.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0x01;
+        assert_eq!(
+            scene_ir::CompiledScene::from_bytes(&tampered),
+            Err(scene_ir::VerifyError::ChecksumMismatch)
+        );
+
+        // O(log N) scroll band culling: top viewport sees Header Alpha, not Footer Omega
+        let top_texts: Vec<&str> = decoded
+            .visible_text_runs(0.0, 720.0)
+            .iter()
+            .map(|r| decoded.text_of(r))
+            .collect();
+        assert!(top_texts.iter().any(|t| t.contains("Header")));
+        assert!(!top_texts.iter().any(|t| t.contains("Footer")));
+
+        // Bottom viewport sees Footer Omega, not Header Alpha
+        let bottom_texts: Vec<&str> = decoded
+            .visible_text_runs(2000.0, 720.0)
+            .iter()
+            .map(|r| decoded.text_of(r))
+            .collect();
+        assert!(bottom_texts.iter().any(|t| t.contains("Footer")));
+        assert!(!bottom_texts.iter().any(|t| t.contains("Header")));
     }
 }

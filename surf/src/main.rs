@@ -1751,61 +1751,16 @@ fn main() {
             }
         }
     }
-const START_PAGE_HTML: &str = r#"<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<title>TRUEOS Surf</title>
-<style>
-  html { height: 100%; }
-  body { background: #d7d7da; color: #281a31; font-family: sans-serif; margin: 0; padding: 24px; box-sizing: border-box; height: 100vh; min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; overflow: hidden; }
-  .backdrop { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; }
-  .brand-row { width: 100%; display: flex; align-items: center; justify-content: center; gap: 24px; margin-bottom: 18px; }
-  .brand-row img { margin: 0; }
-  .logo { width: 100%; font-size: 32px; font-weight: bold; letter-spacing: 2px; margin-bottom: 8px; }
-  .os-fade { animation: os-color-fade 3s ease-in-out infinite; }
-  @keyframes os-color-fade {
-    0%, 100% { color: #281a31; }
-    50% { color: rgb(255, 55, 255); }
-  }
-  .sub { width: 100%; color: #5d5266; font-size: 14px; margin-bottom: 28px; }
-  form { display: flex; align-items: center; justify-content: center; }
-  input[type="text"] { width: 320px; padding: 10px 14px; font-size: 15px; border: 1px solid #91869a; border-radius: 6px; background: #f3f1f5; color: #281a31; }
-  select { box-sizing: border-box; width: 150px; padding: 10px 14px; font-size: 15px; margin-left: 8px; border: 1px solid #91869a; border-radius: 6px; background: #f3f1f5; color: #281a31; }
-  button { padding: 10px 18px; font-size: 15px; margin-left: 8px; border: 0; border-radius: 6px; background: #6d3e85; color: #fff; cursor: pointer; }
-  .links { width: 100%; display: flex; justify-content: center; gap: 20px; margin-top: 24px; font-size: 13px; color: #5d5266; }
-  .links a { color: #4e2b7d; margin: 0; text-decoration: none; }
-</style>
-</head>
-<body>
-  <img class="backdrop" src="kernel:logo" width="100%" height="100%" alt="">
-  <div class="brand-row">
-    <img src="kernel:bgrt" width="540" height="180" alt="Firmware BGRT logo">
-    <img src="kernel:intel-graphics" width="180" height="180" alt="Intel Graphics">
-  </div>
-  <div class="logo">True<span class="os-fade">OS</span> · SURF</div>
-  <form action="https://html.duckduckgo.com/html/" method="get">
-    <input type="text" name="q" placeholder="Search the web (DuckDuckGo HTML)..." autofocus>
-    <select aria-label="Search provider">
-      <option>Google</option>
-      <option>DuckDuckGo</option>
-      <option>OpenAI</option>
-    </select>
-    <button type="submit">Search</button>
-  </form>
-  <div class="links">
-    <a href="https://html.duckduckgo.com/html/">DuckDuckGo HTML</a>
-    <a href="https://trueos.eu/">trueos.eu</a>
-  </div>
-</body>
-</html>
-"#;
+    const START_PAGE_HTML: &str = include_str!("start_page.html");
 
     if app.queued_urls.is_empty() {
         app.page_url = String::from("about:blank");
         let document = rp5::parse(START_PAGE_HTML);
+        app.scripts.extract(&document, &app.page_url);
         app.css.parse_document(&document, &app.page_url);
-        app.document = Some(document);
+        app.html = Some(START_PAGE_HTML.as_bytes().to_vec());
+        app.initial_document = Some(document);
+        app.generation = 1;
     }
     app.console = match console::Console::start() {
         Ok(Some(console)) => Some(console),

@@ -24,6 +24,23 @@ use core::{fmt::Write, cell::RefCell};
 use taffy::prelude::*;
 use taffy::{Overflow, Point};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum FloatSide {
+    #[default]
+    None,
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ClearSide {
+    #[default]
+    None,
+    Left,
+    Right,
+    Both,
+}
+
 #[derive(Debug)]
 pub(super) enum LayoutError {
     Tree(taffy::TaffyError),
@@ -104,7 +121,7 @@ pub(super) struct BorderQuad {
     pub radii: [[f32; 2]; 4],
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct Radius {
     pixels: f32,
     fraction: f32,
@@ -300,11 +317,13 @@ fn export(
         },
     );
     let mut cascade_scratch = CascadeScratch::default();
-    let mut tree: TaffyTree<TextMeasureContext> = TaffyTree::new();
+    let mut tree: TaffyTree<TextMeasureContext<'_>> = TaffyTree::new();
     let mut ids: Vec<Vec<NodeId>> = vec![vec![]; document.nodes.len()];
     let mut owners = HashMap::new();
     let mut inline = vec![false; document.nodes.len()];
     let mut contents = vec![false; document.nodes.len()];
+    let mut floats = vec![FloatSide::None; document.nodes.len()];
+    let mut clears = vec![ClearSide::None; document.nodes.len()];
     let mut hidden = vec![false; document.nodes.len()];
     let mut link_owners = vec![None; document.nodes.len()];
     let mut styles = vec![Style::default(); document.nodes.len()];
@@ -402,6 +421,8 @@ fn export(
                     context,
                     &mut inline[id],
                     &mut contents[id],
+                    &mut floats[id],
+                    &mut clears[id],
                     animation_time_ms,
                     &mut animation_end_ms,
                 );
@@ -414,6 +435,8 @@ fn export(
                 )) = hover_base
                 {
                     let mut hover_animation_end = None;
+                    let mut hover_float = FloatSide::None;
+                    let mut hover_clear = ClearSide::None;
                     match_dom.set_hover(Some(id));
                     apply_css(
                         document,
@@ -428,6 +451,8 @@ fn export(
                         context,
                         &mut hover_inline,
                         &mut hover_contents,
+                        &mut hover_float,
+                        &mut hover_clear,
                         animation_time_ms,
                         &mut hover_animation_end,
                     );
@@ -472,6 +497,37 @@ fn export(
                     style.display = Display::Block;
                     inline[id] = true;
                     contents[id] = false;
+                }
+                if name == "div"
+                    && *namespace == rp5::Namespace::Html
+                    && !contents[id]
+                    && !inline[id]
+                    && !atomic_select[id]
+                    && floats[id] == FloatSide::None
+                    && clears[id] == ClearSide::None
+                    && link_owners[id] != Some(id)
+                    && !attrs.iter().any(|attr| attr.name == "id")
+                    && node.parent.is_some_and(|parent| {
+                        styles[parent].display == Display::Block && !inline[parent]
+                    })
+                    && style.display == Display::Block
+                    && style.position == Position::Relative
+                    && style.inset == Rect::auto()
+                    && style.size == Size::auto()
+                    && style.min_size == Size::auto()
+                    && style.max_size == Size::auto()
+                    && style.margin == Rect::zero()
+                    && style.padding == Rect::zero()
+                    && style.border == Rect::zero()
+                    && style.overflow == (Point { x: Overflow::Visible, y: Overflow::Visible })
+                    && style.aspect_ratio.is_none()
+                    && !metrics.background_specified
+                    && metrics.opacity >= 1.0
+                    && metrics.clip.is_none()
+                    && metrics.translate.is_none()
+                    && metrics.border_radii == [[Radius::default(); 2]; 4]
+                {
+                    contents[id] = true;
                 }
             }
             NodeKind::Document | NodeKind::Fragment => {
@@ -549,7 +605,8 @@ fn export(
             let tid = tree.new_leaf_with_context(
                 styles[id].clone(),
                 TextMeasureContext {
-                    text: info.label.clone(),
+                    text: alloc::borrow::Cow::Borrowed(info.label.as_str()),
+                    trailing_space: false,
                     metrics: text_metrics[id],
                     width_hint: info.width_hint,
                 },
@@ -560,7 +617,7 @@ fn export(
         }
         match &node.kind {
             NodeKind::Text(text) if !hidden[id] => {
-                for text in text_chunks(text, text_metrics[id].whitespace) {
+                for (text, trailing_space) in text_chunks(text, text_metrics[id].whitespace) {
                     let pre_wrap = matches!(text_metrics[id].whitespace, WhiteSpaceMetric::PreWrap);
                     let style = Style {
                         display: Display::Block,
@@ -582,6 +639,7 @@ fn export(
                         style,
                         TextMeasureContext {
                             text,
+                            trailing_space,
                             metrics: text_metrics[id],
                             width_hint: 0.0,
                         },
@@ -603,20 +661,213 @@ fn export(
                     style.align_items = AlignItems::START;
                     style.justify_content = text_metrics[id].align.justify();
                 }
-                for &child in &node.children {
-                    // Flex/Grid do not create anonymous items for collapsible
-                    // whitespace between elements (e.g. pretty-printed HTML).
-                    if matches!(style.display, Display::Flex | Display::Grid)
-                        && !is_line_container
-                        && matches!(text_metrics[id].whitespace, WhiteSpaceMetric::Normal | WhiteSpaceMetric::NoWrap)
-                        && matches!(&document.nodes[child].kind, NodeKind::Text(text) if text.chars().all(|c| matches!(c, ' ' | '\n' | '\r' | '\t' | '\u{000c}')))
-                    {
-                        continue;
+                let has_float_children = !contents[id]
+                    && !is_line_container
+                    && style.display == Display::Block
+                    && node
+                        .children
+                        .iter()
+                        .any(|&child| !hidden[child] && floats[child] != FloatSide::None);
+                if has_float_children {
+                    let mut left_floats = Vec::new();
+                    let mut right_floats = Vec::new();
+                    let mut flow_items = Vec::new();
+                    let flush_group = |tree: &mut TaffyTree<TextMeasureContext<'_>>,
+                                       children: &mut Vec<NodeId>,
+                                       left_floats: &mut Vec<NodeId>,
+                                       right_floats: &mut Vec<NodeId>,
+                                       flow_items: &mut Vec<NodeId>,
+                                       run: &mut Vec<NodeId>,
+                                       metrics: TextMetrics|
+                     -> Result<(), LayoutError> {
+                        flush_inline_run(tree, flow_items, run, metrics, true)?;
+                        if left_floats.is_empty() && right_floats.is_empty() {
+                            children.extend(flow_items.drain(..));
+                            return Ok(());
+                        }
+                        let had_flow = !flow_items.is_empty();
+                        let right_only = !had_flow && left_floats.is_empty() && !right_floats.is_empty();
+                        let mut row_children = Vec::new();
+                        let rail_max_width = if had_flow {
+                            LengthPercentageAuto::percent(0.45)
+                        } else {
+                            LengthPercentageAuto::AUTO
+                        };
+                        if !left_floats.is_empty() {
+                            let rail = tree.new_with_children(
+                                Style {
+                                    display: Display::Flex,
+                                    flex_direction: FlexDirection::Column,
+                                    flex_shrink: 0.0,
+                                    max_size: Size {
+                                        width: rail_max_width,
+                                        height: LengthPercentageAuto::AUTO,
+                                    },
+                                    align_items: AlignItems::START,
+                                    ..Style::default()
+                                },
+                                left_floats,
+                            )?;
+                            left_floats.clear();
+                            row_children.push(rail);
+                        }
+                        if had_flow {
+                            let main_col = tree.new_with_children(
+                                Style {
+                                    display: Display::Block,
+                                    flex_grow: 1.0,
+                                    flex_shrink: 1.0,
+                                    min_size: Size {
+                                        width: LengthPercentageAuto::length(0.0),
+                                        height: LengthPercentageAuto::AUTO,
+                                    },
+                                    ..Style::default()
+                                },
+                                flow_items,
+                            )?;
+                            flow_items.clear();
+                            row_children.push(main_col);
+                        }
+                        if !right_floats.is_empty() {
+                            let rail = tree.new_with_children(
+                                Style {
+                                    display: Display::Flex,
+                                    flex_direction: FlexDirection::Column,
+                                    flex_shrink: 0.0,
+                                    max_size: Size {
+                                        width: rail_max_width,
+                                        height: LengthPercentageAuto::AUTO,
+                                    },
+                                    align_items: AlignItems::END,
+                                    ..Style::default()
+                                },
+                                right_floats,
+                            )?;
+                            right_floats.clear();
+                            row_children.push(rail);
+                        }
+                        let justify = if right_only {
+                            JustifyContent::FLEX_END
+                        } else {
+                            JustifyContent::FLEX_START
+                        };
+                        let row = tree.new_with_children(
+                            Style {
+                                display: Display::Flex,
+                                flex_direction: FlexDirection::Row,
+                                align_items: AlignItems::START,
+                                justify_content: justify,
+                                ..Style::default()
+                            },
+                            &row_children,
+                        )?;
+                        children.push(row);
+                        Ok(())
+                    };
+                    for &child in &node.children {
+                        if hidden[child] {
+                            continue;
+                        }
+                        match floats[child] {
+                            FloatSide::Left => {
+                                if !flow_items.is_empty() || !run.is_empty() {
+                                    flush_group(
+                                        &mut tree,
+                                        &mut children,
+                                        &mut left_floats,
+                                        &mut right_floats,
+                                        &mut flow_items,
+                                        &mut run,
+                                        text_metrics[id],
+                                    )?;
+                                }
+                                left_floats.extend(ids[child].iter().copied());
+                            }
+                            FloatSide::Right => {
+                                if !flow_items.is_empty() || !run.is_empty() {
+                                    flush_group(
+                                        &mut tree,
+                                        &mut children,
+                                        &mut left_floats,
+                                        &mut right_floats,
+                                        &mut flow_items,
+                                        &mut run,
+                                        text_metrics[id],
+                                    )?;
+                                }
+                                right_floats.extend(ids[child].iter().copied());
+                            }
+                            FloatSide::None => {
+                                let should_clear = match clears[child] {
+                                    ClearSide::Both => {
+                                        !left_floats.is_empty() || !right_floats.is_empty()
+                                    }
+                                    ClearSide::Left => !left_floats.is_empty(),
+                                    ClearSide::Right => !right_floats.is_empty(),
+                                    ClearSide::None => false,
+                                };
+                                if should_clear {
+                                    flush_group(
+                                        &mut tree,
+                                        &mut children,
+                                        &mut left_floats,
+                                        &mut right_floats,
+                                        &mut flow_items,
+                                        &mut run,
+                                        text_metrics[id],
+                                    )?;
+                                }
+                                if inline[child] {
+                                    run.extend(ids[child].iter().copied());
+                                } else {
+                                    flush_inline_run(
+                                        &mut tree,
+                                        &mut flow_items,
+                                        &mut run,
+                                        text_metrics[id],
+                                        true,
+                                    )?;
+                                    flow_items.extend(ids[child].iter().copied());
+                                }
+                            }
+                        }
                     }
-                    if contents[id] || is_line_container {
-                        children.extend(ids[child].iter().copied());
-                    } else if style.display != Display::Block {
-                        if matches!(document.nodes[child].kind, NodeKind::Text(_)) {
+                    flush_group(
+                        &mut tree,
+                        &mut children,
+                        &mut left_floats,
+                        &mut right_floats,
+                        &mut flow_items,
+                        &mut run,
+                        text_metrics[id],
+                    )?;
+                } else {
+                    for &child in &node.children {
+                        // Flex/Grid do not create anonymous items for collapsible
+                        // whitespace between elements (e.g. pretty-printed HTML).
+                        if matches!(style.display, Display::Flex | Display::Grid)
+                            && !is_line_container
+                            && matches!(text_metrics[id].whitespace, WhiteSpaceMetric::Normal | WhiteSpaceMetric::NoWrap)
+                            && matches!(&document.nodes[child].kind, NodeKind::Text(text) if text.chars().all(|c| matches!(c, ' ' | '\n' | '\r' | '\t' | '\u{000c}')))
+                        {
+                            continue;
+                        }
+                        if contents[id] || is_line_container {
+                            children.extend(ids[child].iter().copied());
+                        } else if style.display != Display::Block {
+                            if matches!(document.nodes[child].kind, NodeKind::Text(_)) {
+                                run.extend(ids[child].iter().copied());
+                            } else {
+                                flush_inline_run(
+                                    &mut tree,
+                                    &mut children,
+                                    &mut run,
+                                    text_metrics[id],
+                                    false,
+                                )?;
+                                children.extend(ids[child].iter().copied());
+                            }
+                        } else if inline[child] {
                             run.extend(ids[child].iter().copied());
                         } else {
                             flush_inline_run(
@@ -624,30 +875,19 @@ fn export(
                                 &mut children,
                                 &mut run,
                                 text_metrics[id],
-                                false,
+                                style.display == Display::Block,
                             )?;
                             children.extend(ids[child].iter().copied());
                         }
-                    } else if inline[child] {
-                        run.extend(ids[child].iter().copied());
-                    } else {
-                        flush_inline_run(
-                            &mut tree,
-                            &mut children,
-                            &mut run,
-                            text_metrics[id],
-                            style.display == Display::Block,
-                        )?;
-                        children.extend(ids[child].iter().copied());
                     }
+                    flush_inline_run(
+                        &mut tree,
+                        &mut children,
+                        &mut run,
+                        text_metrics[id],
+                        style.display == Display::Block,
+                    )?;
                 }
-                flush_inline_run(
-                    &mut tree,
-                    &mut children,
-                    &mut run,
-                    text_metrics[id],
-                    style.display == Display::Block,
-                )?;
                 if contents[id] {
                     ids[id] = children;
                 } else {
@@ -679,10 +919,10 @@ fn export(
                 &resolve_calc,
                 |known_dimensions, available_space| {
                     let fallback = TextMetrics::default();
-                    let (text, metrics) = context
+                    let (text, trailing_space, metrics) = context
                         .as_deref()
-                        .map(|context| (context.text.as_str(), context.metrics))
-                        .unwrap_or(("", fallback));
+                        .map(|context| (context.text.as_ref(), context.trailing_space, context.metrics))
+                        .unwrap_or(("", false, fallback));
                     let natural = if matches!(
                         metrics.whitespace,
                         WhiteSpaceMetric::Pre | WhiteSpaceMetric::PreWrap
@@ -692,6 +932,11 @@ fn export(
                             .fold(0.0, f32::max)
                     } else {
                         estimate_text_width(text, metrics.font_size)
+                            + if trailing_space {
+                                text_advance(metrics.font_size) as f32
+                            } else {
+                                0.0
+                            }
                     };
                     let natural = context
                         .as_deref()
@@ -1587,8 +1832,9 @@ struct TranslateRef {
     y: MotionLength,
 }
 
-struct TextMeasureContext {
-    text: String,
+struct TextMeasureContext<'a> {
+    text: alloc::borrow::Cow<'a, str>,
+    trailing_space: bool,
     metrics: TextMetrics,
     width_hint: f32,
 }
@@ -1712,6 +1958,8 @@ fn apply_css<'a>(
     context: ResolveContext,
     inline: &mut bool,
     contents: &mut bool,
+    float_side: &mut FloatSide,
+    clear_side: &mut ClearSide,
     animation_time_ms: f32,
     animation_end_ms: &mut Option<f32>,
 ) {
@@ -1767,6 +2015,50 @@ fn apply_css<'a>(
         (important, inline, specificity, order)
     });
     variables.cascade(declarations.iter().map(|declaration| declaration.4));
+    for declaration in declarations.iter() {
+        if let Property::Custom(custom) = declaration.4
+            && let lightningcss::properties::custom::CustomPropertyName::Unknown(name) =
+                &custom.name
+            && let [lightningcss::properties::custom::TokenOrValue::Token(
+                lightningcss::properties::custom::Token::Ident(word),
+            )] = custom.value.0.as_slice()
+        {
+            if name.as_ref().eq_ignore_ascii_case("float") {
+                *float_side = if word.as_ref().eq_ignore_ascii_case("left")
+                    || word.as_ref().eq_ignore_ascii_case("inline-start")
+                {
+                    FloatSide::Left
+                } else if word.as_ref().eq_ignore_ascii_case("right")
+                    || word.as_ref().eq_ignore_ascii_case("inline-end")
+                {
+                    FloatSide::Right
+                } else if word.as_ref().eq_ignore_ascii_case("none") {
+                    FloatSide::None
+                } else {
+                    *float_side
+                };
+            } else if name.as_ref().eq_ignore_ascii_case("clear") {
+                *clear_side = if word.as_ref().eq_ignore_ascii_case("left")
+                    || word.as_ref().eq_ignore_ascii_case("inline-start")
+                {
+                    ClearSide::Left
+                } else if word.as_ref().eq_ignore_ascii_case("right")
+                    || word.as_ref().eq_ignore_ascii_case("inline-end")
+                {
+                    ClearSide::Right
+                } else if word.as_ref().eq_ignore_ascii_case("both") {
+                    ClearSide::Both
+                } else if word.as_ref().eq_ignore_ascii_case("none") {
+                    ClearSide::None
+                } else {
+                    *clear_side
+                };
+            }
+        }
+    }
+    if *float_side != FloatSide::None {
+        *inline = false;
+    }
     let computed: Vec<alloc::borrow::Cow<'_, Property<'static>>> = declarations
         .iter()
         .filter_map(|declaration| match declaration.4 {
@@ -3149,7 +3441,11 @@ fn select_width_hint(labels: &[String], font_size: f32) -> f32 {
         .fold(0.0_f32, f32::max);
     content + estimate_text_width("v", font_size) + font_size * 0.5
 }
-fn text_chunks(text: &str, whitespace: WhiteSpaceMetric) -> Vec<String> {
+fn text_chunks<'a>(
+    text: &'a str,
+    whitespace: WhiteSpaceMetric,
+) -> Vec<(alloc::borrow::Cow<'a, str>, bool)> {
+    use alloc::borrow::Cow;
     if matches!(
         whitespace,
         WhiteSpaceMetric::Pre | WhiteSpaceMetric::PreWrap
@@ -3157,7 +3453,7 @@ fn text_chunks(text: &str, whitespace: WhiteSpaceMetric) -> Vec<String> {
         return if text.is_empty() {
             vec![]
         } else {
-            vec![text.into()]
+            vec![(Cow::Borrowed(text), false)]
         };
     }
     let words: Vec<_> = text
@@ -3167,32 +3463,32 @@ fn text_chunks(text: &str, whitespace: WhiteSpaceMetric) -> Vec<String> {
     if matches!(whitespace, WhiteSpaceMetric::NoWrap) {
         return if words.is_empty() {
             vec![]
+        } else if words.len() == 1 {
+            vec![(Cow::Borrowed(words[0]), false)]
         } else {
-            vec![words.join(" ")]
+            vec![(Cow::Owned(words.join(" ")), false)]
         };
     }
     if words.is_empty() {
         return if text.is_empty() {
             vec![]
         } else {
-            vec![" ".into()]
+            vec![(Cow::Borrowed(" "), false)]
         };
     }
-    let mut result = Vec::new();
+    let mut result = Vec::with_capacity(words.len() + 1);
     if text.starts_with(is_css_space) {
-        result.push(" ".into());
+        result.push((Cow::Borrowed(" "), false));
     }
+    let ends_with_space = text.ends_with(is_css_space);
     for (index, word) in words.iter().enumerate() {
-        let mut word = word.to_string();
-        if index + 1 < words.len() || text.ends_with(is_css_space) {
-            word.push(' ');
-        }
-        result.push(word);
+        let trailing_space = index + 1 < words.len() || ends_with_space;
+        result.push((Cow::Borrowed(*word), trailing_space));
     }
     result
 }
 fn flush_inline_run(
-    tree: &mut TaffyTree<TextMeasureContext>,
+    tree: &mut TaffyTree<TextMeasureContext<'_>>,
     children: &mut Vec<NodeId>,
     run: &mut Vec<NodeId>,
     metrics: TextMetrics,
@@ -3237,7 +3533,7 @@ struct BoxRect {
 }
 
 fn taffy_subtree_bounds(
-    tree: &TaffyTree<TextMeasureContext>,
+    tree: &TaffyTree<TextMeasureContext<'_>>,
     tid: NodeId,
     owners: &HashMap<NodeId, HtmlId>,
     styles: &[Style],
@@ -3396,7 +3692,7 @@ fn xml_escape(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
-fn visual_lines(context: &TextMeasureContext, width: f32) -> Vec<String> {
+fn visual_lines(context: &TextMeasureContext<'_>, width: f32) -> Vec<String> {
     let mut lines = Vec::new();
     for_each_visual_line(
         &context.text,

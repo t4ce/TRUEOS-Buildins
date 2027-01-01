@@ -311,3 +311,95 @@ fn idle_callbacks_use_the_timer_lane_and_cancel_cleanly() {
     success(&reports);
     assert_eq!(output(&reports), ["script", "idle:ok"]);
 }
+
+fn drawer_attributes(document: &rp5::Document) -> (String, String, String) {
+    let node = |id| {
+        document
+            .nodes
+            .iter()
+            .enumerate()
+            .find_map(|(node, entry)| match &entry.kind {
+                rp5::NodeKind::Element { attrs, .. }
+                    if attrs
+                        .iter()
+                        .any(|attr| attr.name == "id" && attr.value == id) =>
+                {
+                    Some(node)
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    let drawer = document.element(node("surf-drawer")).unwrap().2;
+    let toggle = document.element(node("surf-drawer-toggle")).unwrap().2;
+    let value = |attrs: &[rp5::Attribute], name| {
+        attrs
+            .iter()
+            .find(|attr| attr.name == name)
+            .map(|attr| attr.value.clone())
+            .unwrap()
+    };
+    (
+        value(drawer, "style"),
+        value(drawer, "aria-hidden"),
+        value(toggle, "aria-expanded"),
+    )
+}
+
+fn wait_for_drawer(
+    runtime: &mut Runtime,
+    generation: u64,
+    reports: &mut Vec<Report>,
+    finished: impl Fn(&str, &str) -> bool,
+) -> rp5::Document {
+    let started = Instant::now();
+    let mut latest = None;
+    loop {
+        reports.extend(runtime.poll());
+        while let Some(live) = runtime.take_live_document(generation) {
+            latest = Some(live.document);
+        }
+        if let Some(document) = latest.as_ref() {
+            let (style, hidden, _) = drawer_attributes(document);
+            if finished(&style, &hidden) {
+                return latest.unwrap();
+            }
+        }
+        assert!(started.elapsed() < Duration::from_secs(2), "{reports:?}");
+        std::thread::sleep(Duration::from_millis(3));
+    }
+}
+
+#[test]
+fn surf_start_page_drawer_slides_open_and_closed_through_animation_frames() {
+    let mut runtime = Runtime::start().unwrap();
+    let document = rp5::parse(include_str!("../../../src/start_page.html"));
+    let mut scripts = Scripts::default();
+    scripts.extract(&document, "about:blank");
+    runtime.begin_page(90, "about:blank", scripts.sources, document);
+    let (_, mut reports) = snapshot(&mut runtime, 90);
+    success(&reports);
+
+    runtime
+        .execute_pasted(
+            r#"document.querySelector('#surf-drawer-toggle').dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,button:0}))"#
+                .into(),
+        )
+        .unwrap();
+    let opened = wait_for_drawer(&mut runtime, 90, &mut reports, |style, hidden| {
+        style.contains("display: flex") && style.contains("translateX(0%)") && hidden == "false"
+    });
+    assert_eq!(drawer_attributes(&opened).2, "true");
+
+    runtime
+        .execute_pasted(
+            r#"document.querySelector('#surf-drawer-toggle').dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,button:0}))"#
+                .into(),
+        )
+        .unwrap();
+    let closed = wait_for_drawer(&mut runtime, 90, &mut reports, |style, hidden| {
+        style.contains("display: none") && style.contains("translateX(-100%)") && hidden == "true"
+    });
+    assert_eq!(drawer_attributes(&closed).2, "false");
+    success(&reports);
+}

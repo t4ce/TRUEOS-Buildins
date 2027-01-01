@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TRUEOS Surf</title>
+<style>
+  * { box-sizing: border-box; }
+  html { height: 100%; }
+  body { background: #d7d7da; color: #281a31; font-family: sans-serif; margin: 0; padding: 24px; height: 100vh; min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; overflow: hidden; }
+  .backdrop { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; }
+  .brand-row { width: 100%; display: flex; align-items: center; justify-content: center; gap: 24px; margin-bottom: 18px; }
+  .brand-row img { margin: 0; }
+  .logo { width: 100%; font-size: 32px; font-weight: bold; letter-spacing: 2px; margin-bottom: 8px; }
+  .os-fade { animation: os-color-fade 3s ease-in-out infinite; }
+  @keyframes os-color-fade {
+    0%, 100% { color: #281a31; }
+    50% { color: rgb(255, 55, 255); }
+  }
+  .sub { width: 100%; color: #5d5266; font-size: 14px; margin-bottom: 28px; }
+  form { display: flex; align-items: center; justify-content: center; }
+  input[type="text"] { width: 320px; padding: 10px 14px; font-size: 15px; border: 1px solid #91869a; border-radius: 6px; background: #f3f1f5; color: #281a31; }
+  select { box-sizing: border-box; width: 150px; padding: 10px 14px; font-size: 15px; margin-left: 8px; border: 1px solid #91869a; border-radius: 6px; background: #f3f1f5; color: #281a31; }
+  button { padding: 10px 18px; font-size: 15px; margin-left: 8px; border: 0; border-radius: 6px; background: #6d3e85; color: #fff; cursor: pointer; }
+  .links { width: 100%; display: flex; justify-content: center; gap: 20px; margin-top: 24px; font-size: 13px; color: #5d5266; }
+  .links a { color: #4e2b7d; margin: 0; text-decoration: none; }
+  .drawer { display: none; position: fixed; top: 0; left: 0; width: 280px; max-width: 42vw; height: 100vh; transform: translateX(-100%); background: #3b2a47; color: #f7f2fa; }
+  .drawer-list { flex-grow: 1; height: 100%; min-height: 0; display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+  .drawer-item { flex-grow: 1; height: 0; min-height: 0; display: flex; align-items: center; justify-content: center; border-bottom: 1px solid rgba(247, 242, 250, 0.16); font-size: 18px; letter-spacing: 2px; }
+  .drawer-item:nth-child(2) { background: #463352; }
+  .drawer-item:nth-child(3) { background: #503b5d; border-bottom: 0; }
+  .drawer-toggle { position: fixed; top: 16px; left: 16px; margin: 0; padding: 8px 12px; font-size: 13px; }
+</style>
+</head>
+<body>
+  <img class="backdrop" src="kernel:logo" width="100%" height="100%" alt="">
+  <div class="brand-row">
+    <img src="kernel:bgrt" width="540" height="180" alt="Firmware BGRT logo">
+    <img src="kernel:intel-graphics" width="180" height="180" alt="Intel Graphics">
+  </div>
+  <div class="logo">True<span class="os-fade">OS</span> · SURF</div>
+  <form action="https://html.duckduckgo.com/html/" method="get">
+    <input type="text" name="q" placeholder="Search the web (DuckDuckGo HTML)..." autofocus>
+    <select aria-label="Search provider">
+      <option>Google</option>
+      <option>DuckDuckGo</option>
+      <option>OpenAI</option>
+    </select>
+    <button type="submit">Search</button>
+  </form>
+  <div class="links">
+    <a href="https://html.duckduckgo.com/html/">DuckDuckGo HTML</a>
+    <a href="https://trueos.eu/">trueos.eu</a>
+  </div>
+  <aside id="surf-drawer" class="drawer" style="display: none; transform: translateX(-100%);" aria-label="Side panel" aria-hidden="true">
+    <ul class="drawer-list">
+      <li class="drawer-item">One</li>
+      <li class="drawer-item">Two</li>
+      <li class="drawer-item">Three</li>
+    </ul>
+  </aside>
+  <button id="surf-drawer-toggle" class="drawer-toggle" type="button" aria-label="Toggle side panel" aria-controls="surf-drawer" aria-expanded="false">Menu</button>
+  <script>
+    (() => {
+      "use strict";
+
+      const drawer = document.querySelector("#surf-drawer");
+      const toggle = document.querySelector("#surf-drawer-toggle");
+      if (!drawer || !toggle) return;
+
+      const duration = 180;
+      let expanded = false;
+      let position = -100;
+      let frame = 0;
+
+      function animate(nextExpanded) {
+        if (frame) cancelAnimationFrame(frame);
+        if (nextExpanded) drawer.style.display = "flex";
+
+        const from = position;
+        const to = nextExpanded ? 0 : -100;
+        let started = null;
+
+        function step(timestamp) {
+          if (started === null) started = timestamp;
+          const progress = Math.min(1, (timestamp - started) / duration);
+          const eased = 1 - Math.pow(1 - progress, 3);
+          position = from + (to - from) * eased;
+          drawer.style.transform = `translateX(${position}%)`;
+
+          if (progress < 1) {
+            frame = requestAnimationFrame(step);
+            return;
+          }
+
+          position = to;
+          frame = 0;
+          drawer.style.transform = `translateX(${to}%)`;
+          if (!nextExpanded) drawer.style.display = "none";
+        }
+
+        frame = requestAnimationFrame(step);
+      }
+
+      toggle.addEventListener("click", () => {
+        expanded = !expanded;
+        toggle.setAttribute("aria-expanded", expanded ? "true" : "false");
+        drawer.setAttribute("aria-hidden", expanded ? "false" : "true");
+        animate(expanded);
+      });
+    })();
+  </script>
+</body>
+</html>
