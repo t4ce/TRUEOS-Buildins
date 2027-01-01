@@ -81,6 +81,7 @@ pub(super) struct PaintSample {
     pub clip_path: Option<ClipValue>,
     pub translate_x: Option<MotionLength>,
     pub translate_y: Option<MotionLength>,
+    pub color: Option<[u8; 4]>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -90,6 +91,7 @@ struct PaintKeyframe {
     clip_path: Option<ClipValue>,
     translate_x: Option<MotionLength>,
     translate_y: Option<MotionLength>,
+    color: Option<[u8; 4]>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -323,6 +325,7 @@ impl Css {
                         || frame.clip_path.is_some()
                         || frame.translate_x.is_some()
                         || frame.translate_y.is_some()
+                        || frame.color.is_some()
                 })
         })
     }
@@ -343,6 +346,7 @@ impl Css {
         base_clip: ClipValue,
         base_translate_x: MotionLength,
         base_translate_y: MotionLength,
+        base_color: [u8; 4],
     ) -> Option<PaintSample> {
         use lightningcss::properties::animation::AnimationDirection;
 
@@ -388,6 +392,7 @@ impl Css {
             base_clip,
             base_translate_x,
             base_translate_y,
+            base_color,
         ))
     }
 
@@ -651,6 +656,14 @@ fn collect_keyframes(
                         for property in &keyframe.declarations.declarations {
                             match property {
                                 Property::Opacity(value) => frame.opacity = Some(value.0 as f32),
+                                Property::Color(value) => {
+                                    if let Ok(lightningcss::values::color::CssColor::RGBA(rgba)) =
+                                        value.to_rgb()
+                                    {
+                                        frame.color =
+                                            Some([rgba.red, rgba.green, rgba.blue, rgba.alpha]);
+                                    }
+                                }
                                 Property::ClipPath(value, _) => {
                                     frame.clip_path = Some(clip_value(value));
                                 }
@@ -677,6 +690,9 @@ fn collect_keyframes(
                             }
                             if frame.translate_y.is_some() {
                                 existing.translate_y = frame.translate_y;
+                            }
+                            if frame.color.is_some() {
+                                existing.color = frame.color;
                             }
                         } else {
                             frames.push(frame);
@@ -767,6 +783,7 @@ fn sample_paint(
     base_clip: ClipValue,
     base_translate_x: MotionLength,
     base_translate_y: MotionLength,
+    base_color: [u8; 4],
 ) -> PaintSample {
     PaintSample {
         opacity: sample_channel(
@@ -802,7 +819,32 @@ fn sample_paint(
             |frame| frame.translate_y,
             interpolate_motion_length,
         ),
+        color: sample_channel(
+            frames,
+            progress,
+            timing,
+            base_color,
+            |frame| frame.color,
+            interpolate_color,
+        ),
     }
+}
+
+fn interpolate_color(from: [u8; 4], to: [u8; 4], t: f32) -> [u8; 4] {
+    [
+        (f32::from(from[0]) + (f32::from(to[0]) - f32::from(from[0])) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8,
+        (f32::from(from[1]) + (f32::from(to[1]) - f32::from(from[1])) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8,
+        (f32::from(from[2]) + (f32::from(to[2]) - f32::from(from[2])) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8,
+        (f32::from(from[3]) + (f32::from(to[3]) - f32::from(from[3])) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8,
+    ]
 }
 
 fn sample_channel<T: Copy>(

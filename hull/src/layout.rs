@@ -1918,6 +1918,12 @@ fn apply_css<'a>(
     let mut own_clip = clip_winner;
     let mut own_translate_x = translate_winner.and_then(|motion| motion.translate_x);
     let mut own_translate_y = translate_winner.and_then(|motion| motion.translate_y);
+    let mut own_color = text_metrics.color;
+    if let Some(value) = color_winner {
+        if let Ok(lightningcss::values::color::CssColor::RGBA(value)) = value.to_rgb() {
+            own_color = [value.red, value.green, value.blue, value.alpha];
+        }
+    }
     for animation in pending_animations {
         if !animation.running {
             continue;
@@ -1945,6 +1951,7 @@ fn apply_css<'a>(
             own_clip.unwrap_or(ClipValue::None),
             own_translate_x.unwrap_or(MotionLength::Px(0.0)),
             own_translate_y.unwrap_or(MotionLength::Px(0.0)),
+            own_color,
         ) {
             if let Some(opacity) = sample.opacity {
                 own_opacity = opacity;
@@ -1957,6 +1964,9 @@ fn apply_css<'a>(
             }
             if let Some(translate_y) = sample.translate_y {
                 own_translate_y = Some(translate_y);
+            }
+            if let Some(color) = sample.color {
+                own_color = color;
             }
         }
     }
@@ -1973,11 +1983,7 @@ fn apply_css<'a>(
             y: own_translate_y.unwrap_or(MotionLength::Px(0.0)),
         });
     }
-    if let Some(value) = color_winner {
-        if let Ok(lightningcss::values::color::CssColor::RGBA(value)) = value.to_rgb() {
-            text_metrics.color = [value.red, value.green, value.blue, value.alpha];
-        }
-    }
+    text_metrics.color = own_color;
     if let Some(value) = background_winner {
         use lightningcss::values::color::CssColor;
         if matches!(value, CssColor::CurrentColor) {
