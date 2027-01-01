@@ -78,7 +78,7 @@ class BuildInputs(unittest.TestCase):
 
     def test_only_audited_core_alloc_apps_select_the_native_target(self):
         names = json.loads((build.ROOT / "buildins.json").read_text())["buildins"]
-        admitted = {"apps", "backup", "commander", "edit", "hull", "img", "os", "paper", "share", "ssh", "termdir", "trauma"}
+        admitted = {"apps", "backup", "commander", "edit", "surf", "img", "os", "paper", "share", "ssh", "termdir", "trauma"}
         self.assertEqual(set(build.NATIVE_CORE_ALLOC_BUILTINS), admitted)
         for name in names:
             needs_std = build.settings(name)[2]

@@ -1,6 +1,6 @@
 # TRUEOS CSS engine
 
-Hull enables `trueos-native`, `into_owned`, and `substitute_variables`, with
+Surf enables `trueos-native`, `into_owned`, and `substitute_variables`, with
 default features disabled. On the TRUEOS target the library uses `core` and
 `alloc`; the hosted bundler, CLI, Node bindings, and source-map backends are not
 part of this dependency closure.
@@ -17,9 +17,9 @@ builds retain `Arc<RwLock<...>>`. Public `collections` aliases preserve the
 native map types across API boundaries; ordered maps retain insertion order
 with an explicit `FxHasher`. AHash has neither `std` nor runtime RNG enabled.
 
-Hull always leaves `ParserOptions::css_modules` as `None`. The native filename
+Surf always leaves `ParserOptions::css_modules` as `None`. The native filename
 helpers operate on UTF-8 display names and omit host `Path`/`pathdiff` project
-root normalization. These compiler-side CSS Modules helpers are outside Hull's
+root normalization. These compiler-side CSS Modules helpers are outside Surf's
 CSS behavior; native CSS Modules would need a separate path/hash contract.
 Hosted filename normalization and CSS Modules behavior remain available.
 

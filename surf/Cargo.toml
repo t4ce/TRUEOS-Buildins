@@ -1,0 +1,53 @@
+[package]
+name = "surf"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "surf"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+trueos-ide = { version = "0.1.0", default-features = false }
+infer = { version = "=0.22.0-trueos.1", default-features = false }
+surf-quickjs = { path = "crates/quickjs-engine" }
+crossterm = { version = "0.29.0", default-features = false, features = ["events", "bracketed-paste", "native-core"] }
+trueos = { version = "0.1.0", features = ["ui4-scene", "native-runtime"] }
+o1ui5 = { version = "0.1.0" }
+rp5 = { path = "rp5" }
+rjqry = { path = "rjqry" }
+lightningcss = { version = "=1.0.0-alpha.72", default-features = false, features = ["into_owned", "substitute_variables", "trueos-native"] }
+static-self = "0.1.2"
+hashbrown = { version = "0.17", default-features = false, features = ["default-hasher"] }
+num-traits = { version = "0.2.19", default-features = false, features = ["libm"] }
+trueos-runtime = { version = "0.1.0" }
+taffy = { version = "=0.15.0", default-features = false, features = ["alloc", "taffy_tree", "block_layout", "flexbox", "grid", "calc"] }
+mio = { version = "=1.2.0", default-features = false, features = ["os-poll", "net"] }
+parcel_selectors = "0.28.3"
+cssparser = "0.37"
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
+base64 = { version = "0.22.1", default-features = false, features = ["alloc"] }
+url = { version = "2.5.8", default-features = false }
+winit = { version = "=0.31.0-beta.3", default-features = false, features = ["trueos-native"] }
+
+[target.'cfg(target_os = "trueos")'.dependencies]
+mio = { version = "=1.2.0", default-features = false, features = ["native-net"] }
+
+
+[profile.release]
+codegen-units = 1           # reduces binary size by ~2%
+debug = "full"              # No one needs an undebuggable release binary
+lto = true                  # reduces binary size by ~14%
+opt-level = "s"             # reduces binary size by ~25%
+panic = "abort"             # reduces binary size by ~50% in combination with -Zbuild-std-features=panic_immediate_abort
+split-debuginfo = "packed"  # generates a separate *.dwp/*.dSYM so the binary can get stripped
+strip = "symbols"           # See split-debuginfo - allows us to drop the size by ~65%
+incremental = true          # Improves re-compile times
+
+[workspace]
+exclude = ["crates/quickjs-engine", "rp5", "rjqry", "rcorejs", "tools/js-tests", "tools/layout-tests", "tools/sandbox"]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("trueos"))'] }

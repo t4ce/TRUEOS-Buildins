@@ -1,4 +1,4 @@
-//! IDEdit owns its development server child; Hull owns the browser window.
+//! IDEdit owns its development server child; Surf owns the browser window.
 #[allow(unused_imports)]
 use stdext::platform::prelude::*;
 
@@ -125,11 +125,11 @@ impl IdeSession {
                 && let Some(url) = &preview.url
             {
                 trueos::vshell::launch_with_destination(
-                    "hull",
+                    "surf",
                     &format!("open {url}\n"),
                     trueos::vshell::LaunchDestination::NewShell3,
                 )
-                .map_err(|code| io::Error::other(format!("Cannot open Hull preview ({code})")))?;
+                .map_err(|code| io::Error::other(format!("Cannot open Surf preview ({code})")))?;
                 preview.open_browser = false;
             }
             Ok(changed)

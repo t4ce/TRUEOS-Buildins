@@ -201,7 +201,7 @@
         "required": [
           "local/workspace"
         ],
-        "path": "hull/rp5"
+        "path": "surf/rp5"
       },
       {
         "name": "stdext",

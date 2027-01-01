@@ -87,16 +87,16 @@ The vendored Reqwest fork maps the `default-tls` compatibility alias to rustls:
 trauma = { version = "3", default-features = false, features = ["default-tls"] }
 ```
 
-### Hull download worker
+### Surf download worker
 
-Hull can submit HTTP(S) links to the kernel download broker. A worker launch
+Surf can submit HTTP(S) links to the kernel download broker. A worker launch
 script `download-worker <generation>` selects Trauma's incremental queue mode
 before terminal ownership is requested. Manual launches retain the interactive
 URL prompt and normal terminal handoff/reentry. The worker prints accepted,
 completed, already-saved, and failed job states to its usual console/Matrix slot;
 it does not require a terminal lease to make progress.
 
-Downloads and checkpoints go to `common/hulldownloads`, relative to the disk
+Downloads and checkpoints go to `common/surfdownloads`, relative to the disk
 root. Suggested names are reduced to a bounded ASCII lowercase basename; the
 normalized URL's full SHA-256 fingerprint disambiguates them while retaining a
 simple extension. URL fragments are removed. Names cannot target paths or
@@ -115,9 +115,9 @@ jobs terminal; results are reported on the console. Only an atomic broker
 `D` response ends a drained generation; `W` waits for further work or launch
 observer binding.
 
-The broker protocol uses `vFile:hulldownloads/next/<generation>` (`J` + a
+The broker protocol uses `vFile:surfdownloads/next/<generation>` (`J` + a
 little-endian u64 ID + URL UTF-8 + NUL + filename hint, `W`, or `D`) and
-`vFile:hulldownloads/done/<generation>` (the u64 ID). Queue admission,
+`vFile:surfdownloads/done/<generation>` (the u64 ID). Queue admission,
 authentication, generation ownership, and requeue after worker crashes belong
 to the kernel. `Downloader::prepare()` and `PreparedDownloader::download_one()`
 expose the same shared-client, renderer-free transfer path to library callers;
@@ -272,7 +272,7 @@ bounded to 16 MiB here; larger files remain Blob. A fresh validated representati
 atomically resets an earlier FFA typed output to Blob before writing, then gets its own
 completion-time association attempt.
 
-If Hull already received an executable/archive body, it submits those bytes as a
+If Surf already received an executable/archive body, it submits those bytes as a
 received-body job instead of fetching the URL again. These bodies are bounded to
-Hull's 4 MiB page budget and the broker retains at most 16 MiB of total queued and
+Surf's 4 MiB page budget and the broker retains at most 16 MiB of total queued and
 active payloads. A worker crash requeues the same retained bytes for local save.

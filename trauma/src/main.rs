@@ -1,4 +1,4 @@
-//! Interactive terminal or headless Hull download worker entrypoint.
+//! Interactive terminal or headless Surf download worker entrypoint.
 #![cfg_attr(target_os = "trueos", no_std)]
 extern crate alloc;
 #[macro_use]

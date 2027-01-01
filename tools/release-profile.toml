@@ -3,7 +3,7 @@
 codegen-units = 1
 debug = "full"
 lto = "fat"
-# Keep each app's optimization level (Cargo defaults to 3; Hull/Edit use "s").
+# Keep each app's optimization level (Cargo defaults to 3; Surf/Edit use "s").
 panic = "abort"
 # The relocatable target supports unsplit debug data. Packaging removes it.
 split-debuginfo = "off"

@@ -1,9 +1,9 @@
-//! Headless, incremental Hull download worker. The kernel owns queue admission,
+//! Headless, incremental Surf download worker. The kernel owns queue admission,
 //! generation authentication, crash recovery, and atomic drained retirement.
 use alloc::string::{String, ToString};
 
-/// Shared disk-relative location for Hull downloads and resume checkpoints.
-pub const DOWNLOAD_DIRECTORY: &str = "common/hulldownloads";
+/// Shared disk-relative location for Surf downloads and resume checkpoints.
+pub const DOWNLOAD_DIRECTORY: &str = "common/surfdownloads";
 
 /// Recognize a worker launch without acquiring an interactive terminal lease.
 /// An explicit malformed worker directive fails closed instead of opening UI.
@@ -273,7 +273,7 @@ mod executor {
         );
         headers.insert(
             transport::header::USER_AGENT,
-            transport::header::HeaderValue::from_static("TRUEOS Hull fetch/1"),
+            transport::header::HeaderValue::from_static("TRUEOS Surf fetch/1"),
         );
         headers.insert(
             transport::header::ACCEPT_ENCODING,
@@ -657,11 +657,11 @@ mod executor {
             .build()
             .prepare()
             .map_err(|e| e.to_string())?;
-        println!("Trauma: Hull download worker {generation}; saving to {DOWNLOAD_DIRECTORY}");
+        println!("Trauma: Surf download worker {generation}; saving to {DOWNLOAD_DIRECTORY}");
         let mut broker = KernelBroker {
-            next: format!("vFile:hulldownloads/next/{generation}"),
-            reply: format!("vFile:hulldownloads/reply/{generation}"),
-            done: format!("vFile:hulldownloads/done/{generation}"),
+            next: format!("vFile:surfdownloads/next/{generation}"),
+            reply: format!("vFile:surfdownloads/reply/{generation}"),
+            done: format!("vFile:surfdownloads/done/{generation}"),
         };
         let fetch_client = fetch_client();
         execute(

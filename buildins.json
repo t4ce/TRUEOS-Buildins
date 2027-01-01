@@ -2,7 +2,7 @@
   "buildins": [
     "apps",
     "commander",
-    "hull",
+    "surf",
     "trauma",
     "ssh",
     "img",
