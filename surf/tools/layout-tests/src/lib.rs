@@ -2110,4 +2110,68 @@ mod image_layout_tests {
         assert!(placeholders[1].x > canvas_rects[1][0]);
         assert!(placeholders[1].baseline_y > canvas_rects[1][1]);
     }
+
+    #[test]
+    fn grid_template_areas_and_grid_area_place_wikipedia_regions_without_overlap() {
+        let html = r#"
+            <style>
+                .mw-page-container-inner {
+                    display: grid;
+                    column-gap: 24px;
+                    grid-template: min-content 1fr min-content / 200px minmax(0, 1fr);
+                    grid-template-areas: 'siteNotice siteNotice' 'columnStart pageContent' 'footer footer';
+                    width: 1200px;
+                }
+                .site-notice { grid-area: siteNotice; height: 20px; }
+                .column-start { grid-area: columnStart; height: 300px; }
+                .page-content { grid-area: pageContent; height: 500px; }
+                .footer { grid-area: footer; height: 80px; }
+            </style>
+            <div class="mw-page-container-inner">
+                <div id="notice" class="site-notice"></div>
+                <div id="sidebar" class="column-start"></div>
+                <div id="content" class="page-content"></div>
+                <div id="footer" class="footer"></div>
+            </div>
+        "#;
+        let document = rp5::parse(html);
+        let mut css = css::Css::default();
+        css.parse_document(&document, "https://en.wikipedia.org/wiki/3D_projection");
+        let geometry = layout::compute_geometry(
+            &document,
+            &css,
+            (1280, 720),
+            &hashbrown::HashMap::new(),
+        )
+        .unwrap();
+        let rect_of = |target_id: &str| {
+            document
+                .nodes
+                .iter()
+                .enumerate()
+                .find_map(|(id, node)| match &node.kind {
+                    rp5::NodeKind::Element { attrs, .. }
+                        if attrs.iter().any(|attr| attr.name == "id" && attr.value == target_id) =>
+                    {
+                        geometry.rects[id]
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let notice = rect_of("notice");
+        let sidebar = rect_of("sidebar");
+        let content = rect_of("content");
+        let footer = rect_of("footer");
+
+        // siteNotice spans both columns at the top
+        assert_eq!(notice[2], 1200.0);
+        // columnStart is on the left (200px), pageContent is to its right (200 + 24 = 224)
+        assert_eq!(sidebar[2], 200.0);
+        assert_eq!(content[0], sidebar[0] + 200.0 + 24.0);
+        assert_eq!(content[2], 1200.0 - 200.0 - 24.0);
+        // footer is below pageContent and spans full width, never overlapping content
+        assert!(footer[1] >= content[1] + content[3]);
+        assert_eq!(footer[2], 1200.0);
+    }
 }

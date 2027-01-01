@@ -226,33 +226,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "surf-layout-tests"
-version = "0.1.0"
-dependencies = [
- "base64",
- "crossterm",
- "cssparser",
- "hashbrown",
- "surf-quickjs",
- "infer",
- "lightningcss",
- "parcel_selectors",
- "rjqry",
- "rp5",
- "serde_json",
- "static-self",
- "taffy",
- "url",
-]
-
-[[package]]
-name = "surf-quickjs"
-version = "0.1.0"
-dependencies = [
- "cc",
-]
-
-[[package]]
 name = "icu_collections"
 version = "2.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -870,6 +843,33 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 1.0.109",
+]
+
+[[package]]
+name = "surf-layout-tests"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "crossterm",
+ "cssparser",
+ "hashbrown",
+ "infer",
+ "lightningcss",
+ "parcel_selectors",
+ "rjqry",
+ "rp5",
+ "serde_json",
+ "static-self",
+ "surf-quickjs",
+ "taffy",
+ "url",
+]
+
+[[package]]
+name = "surf-quickjs"
+version = "0.1.0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

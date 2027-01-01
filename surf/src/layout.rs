@@ -484,7 +484,16 @@ fn export(
         styles[id] = style;
         text_metrics[id] = metrics;
         variables[id] = inherited_variables;
-        pending.extend(node.children.iter().rev().copied());
+        if hidden[id] {
+            let mut skip = Vec::new();
+            skip.extend(node.children.iter().copied());
+            while let Some(desc) = skip.pop() {
+                hidden[desc] = true;
+                skip.extend(document.nodes[desc].children.iter().copied());
+            }
+        } else {
+            pending.extend(node.children.iter().rev().copied());
+        }
     }
     phase("cascade");
 
@@ -2339,6 +2348,67 @@ fn grid_tracks(value: &lightningcss::properties::grid::TrackSizing<'_>, context:
     })).collect()
 }
 
+fn grid_template_areas(value: &lightningcss::properties::grid::GridTemplateAreas) -> Option<taffy::style::GridTemplateAreas<String>> {
+    use lightningcss::properties::grid::GridTemplateAreas as CssAreas;
+    let CssAreas::Areas { columns, areas } = value else { return None; };
+    let cols = usize::try_from(*columns).ok()?;
+    if cols == 0 || areas.is_empty() || areas.len() % cols != 0 {
+        return None;
+    }
+    let rows = areas.len() / cols;
+    let (row_count, column_count) = (u16::try_from(rows).ok()?, u16::try_from(cols).ok()?);
+    let mut bounds: HashMap<&str, (u16, u16, u16, u16)> = HashMap::new();
+    for (index, cell) in areas.iter().enumerate() {
+        let Some(name) = cell.as_deref() else { continue; };
+        let r = (index / cols) as u16 + 1;
+        let c = (index % cols) as u16 + 1;
+        bounds
+            .entry(name)
+            .and_modify(|entry| {
+                entry.0 = entry.0.min(r);
+                entry.1 = entry.1.max(r + 1);
+                entry.2 = entry.2.min(c);
+                entry.3 = entry.3.max(c + 1);
+            })
+            .or_insert((r, r + 1, c, c + 1));
+    }
+    let areas = bounds
+        .into_iter()
+        .map(|(name, (row_start, row_end, column_start, column_end))| taffy::style::GridTemplateArea {
+            name: name.to_string(),
+            row_start,
+            row_end,
+            column_start,
+            column_end,
+        })
+        .collect();
+    Some(taffy::style::GridTemplateAreas {
+        areas,
+        row_count,
+        column_count,
+    })
+}
+
+fn grid_placement(value: &lightningcss::properties::grid::GridLine<'_>) -> taffy::style::GridPlacement<String> {
+    use lightningcss::properties::grid::GridLine as CssGridLine;
+    match value {
+        CssGridLine::Auto => taffy::style::GridPlacement::Auto,
+        CssGridLine::Area { name } => taffy::style::GridPlacement::NamedLine(name.0.to_string(), 0),
+        CssGridLine::Line { index, name: None } => {
+            taffy::style::GridPlacement::from_line_index((*index).clamp(i16::MIN as i32, i16::MAX as i32) as i16)
+        }
+        CssGridLine::Line { index, name: Some(name) } => {
+            taffy::style::GridPlacement::NamedLine(name.0.to_string(), (*index).clamp(i16::MIN as i32, i16::MAX as i32) as i16)
+        }
+        CssGridLine::Span { index, name: None } => {
+            taffy::style::GridPlacement::Span((*index).clamp(1, u16::MAX as i32) as u16)
+        }
+        CssGridLine::Span { index, name: Some(name) } => {
+            taffy::style::GridPlacement::NamedSpan(name.0.to_string(), (*index).clamp(1, u16::MAX as i32) as u16)
+        }
+    }
+}
+
 fn gap(value: &lightningcss::properties::align::GapValue, context: ResolveContext) -> Option<taffy::style::LengthPercentage> {
     match value {
         lightningcss::properties::align::GapValue::Normal => Some(taffy::style::LengthPercentage::ZERO),
@@ -2475,6 +2545,40 @@ fn apply_property(style: &mut Style, property: &Property<'_>, context: ResolveCo
         },
         Property::GridTemplateColumns(value) => { if let Some(tracks) = grid_tracks(value, context) { style.grid_template_columns = tracks; } },
         Property::GridTemplateRows(value) => { if let Some(tracks) = grid_tracks(value, context) { style.grid_template_rows = tracks; } },
+        Property::GridTemplateAreas(value) => { style.grid_template_areas = grid_template_areas(value); },
+        Property::GridTemplate(value) => {
+            if let Some(tracks) = grid_tracks(&value.rows, context) { style.grid_template_rows = tracks; }
+            if let Some(tracks) = grid_tracks(&value.columns, context) { style.grid_template_columns = tracks; }
+            style.grid_template_areas = grid_template_areas(&value.areas);
+        },
+        Property::GridArea(value) => {
+            style.grid_row.start = grid_placement(&value.row_start);
+            style.grid_column.start = grid_placement(&value.column_start);
+            style.grid_row.end = grid_placement(&value.row_end);
+            style.grid_column.end = grid_placement(&value.column_end);
+        },
+        Property::GridRow(value) => {
+            style.grid_row.start = grid_placement(&value.start);
+            style.grid_row.end = grid_placement(&value.end);
+        },
+        Property::GridColumn(value) => {
+            style.grid_column.start = grid_placement(&value.start);
+            style.grid_column.end = grid_placement(&value.end);
+        },
+        Property::GridRowStart(value) => style.grid_row.start = grid_placement(value),
+        Property::GridRowEnd(value) => style.grid_row.end = grid_placement(value),
+        Property::GridColumnStart(value) => style.grid_column.start = grid_placement(value),
+        Property::GridColumnEnd(value) => style.grid_column.end = grid_placement(value),
+        Property::GridAutoFlow(value) => {
+            use lightningcss::properties::grid::GridAutoFlow as CssFlow;
+            style.grid_auto_flow = if value.contains(CssFlow::Column) {
+                if value.contains(CssFlow::Dense) { GridAutoFlow::ColumnDense } else { GridAutoFlow::Column }
+            } else if value.contains(CssFlow::Dense) {
+                GridAutoFlow::RowDense
+            } else {
+                GridAutoFlow::Row
+            };
+        },
         Property::Gap(value) => {
             set!(style.gap.width, &value.column, gap);
             set!(style.gap.height, &value.row, gap);
