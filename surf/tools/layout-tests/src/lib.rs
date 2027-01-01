@@ -6,6 +6,47 @@ mod execution;
 mod fetch;
 #[path = "../../../src/scene_ir.rs"]
 mod scene_ir;
+
+pub struct BenchMetrics {
+    pub parse_ms: f64,
+    pub css_ms: f64,
+    pub layout_ms: f64,
+    pub ir_ms: f64,
+    pub total_ms: f64,
+    pub dom_nodes: usize,
+    pub boxes: usize,
+    pub text_runs: usize,
+    pub ir_bytes: usize,
+}
+
+pub fn bench_page(html: &str, url: &str, viewport: (u32, u32)) -> Result<BenchMetrics, String> {
+    use std::time::Instant;
+    let t0 = Instant::now();
+    let doc = rp5::parse(html);
+    let t1 = Instant::now();
+    let mut css_sheet = css::Css::default();
+    css_sheet.parse_document(&doc, url);
+    let t2 = Instant::now();
+    let export = layout::compute_for_render(&doc, &css_sheet, viewport)
+        .map_err(|e| format!("{e}"))?;
+    let t3 = Instant::now();
+    let hash = scene_ir::fnv1a64(html.as_bytes());
+    let compiled = scene_ir::CompiledScene::from_export(&export, viewport, hash);
+    compiled.verify().map_err(|e| format!("verify: {e:?}"))?;
+    let ir_bytes = compiled.to_bytes().len();
+    let t4 = Instant::now();
+    Ok(BenchMetrics {
+        parse_ms: (t1 - t0).as_secs_f64() * 1000.0,
+        css_ms: (t2 - t1).as_secs_f64() * 1000.0,
+        layout_ms: (t3 - t2).as_secs_f64() * 1000.0,
+        ir_ms: (t4 - t3).as_secs_f64() * 1000.0,
+        total_ms: (t4 - t0).as_secs_f64() * 1000.0,
+        dom_nodes: doc.nodes.len(),
+        boxes: export.background_quads.len(),
+        text_runs: export.text_runs.len(),
+        ir_bytes,
+    })
+}
 extern crate self as trueos;
 pub mod logl {
     use std::cell::RefCell;
@@ -22,6 +63,7 @@ pub mod logl {
     }
 }
 pub mod logging {
+    pub const TRACE: u32 = 5;
     pub fn log(level: u32, message: core::fmt::Arguments<'_>) {
         crate::logl::log(level, message);
     }

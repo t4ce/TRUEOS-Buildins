@@ -93,6 +93,7 @@ pub mod logl {
     }
 }
 pub mod logging {
+    pub const TRACE: u32 = 5;
     pub fn log(level: u32, message: core::fmt::Arguments<'_>) {
         crate::logl::log(level, message);
     }

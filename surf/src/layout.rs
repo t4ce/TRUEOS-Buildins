@@ -21,6 +21,7 @@ use lightningcss::values::length::{
 use rp5::{Document, NodeId as HtmlId, NodeKind};
 use hashbrown::HashMap;
 use core::{fmt::Write, cell::RefCell};
+use crate::execution::{Duration, Instant};
 use taffy::prelude::*;
 use taffy::{Overflow, Point};
 
@@ -171,6 +172,168 @@ pub(super) const MAX_LARGE_IMAGE_EDGE: f32 = 4096.0;
 pub(super) const MAX_LARGE_IMAGES: usize = 3;
 const MAX_LAYOUT_LENGTH: f32 = 32_768.0;
 const MAX_DOCUMENT_EDGE: f32 = 1_000_000.0;
+// Keep each pass's phase costs on one record. Fast successful render reports
+// alternate at trace; slow and failed passes always bypass that sampling.
+const SLOW_LAYOUT: Duration = Duration::from_millis(10);
+const LAYOUT_PHASES: [&str; 6] = ["setup", "cascade", "tree", "taffy", "text-svg", "export"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LayoutLogLevel {
+    Trace,
+    Info,
+}
+
+fn layout_log_level(
+    elapsed: Duration,
+    complete: bool,
+    mut skip_next_fast: Option<&mut bool>,
+) -> Option<LayoutLogLevel> {
+    let slow = elapsed > SLOW_LAYOUT;
+    if !slow && complete && let Some(skip_next) = skip_next_fast.as_deref_mut() {
+        if *skip_next {
+            *skip_next = false;
+            return None;
+        }
+        *skip_next = true;
+    }
+    Some(if slow { LayoutLogLevel::Info } else { LayoutLogLevel::Trace })
+}
+
+fn emit_layout_log(
+    elapsed: Duration,
+    phases: &[u128; 6],
+    counts: Option<(usize, usize)>,
+    failed_phase: &str,
+    skip_next_fast: Option<&mut bool>,
+) {
+    let Some(level) = layout_log_level(elapsed, counts.is_some(), skip_next_fast) else {
+        return;
+    };
+    let level = match level {
+        LayoutLogLevel::Trace => crate::logging::TRACE,
+        LayoutLogLevel::Info => trueos::logl::level::INFO,
+    };
+    let total_ms = elapsed.as_millis();
+    if let Some((boxes, images)) = counts {
+        crate::logging::log(
+            level,
+            format_args!(
+                "surf: layout setup_ms={} cascade_ms={} tree_ms={} taffy_ms={} text_svg_ms={} export_ms={} total_ms={} boxes={} images={}",
+                phases[0], phases[1], phases[2], phases[3], phases[4], phases[5],
+                total_ms, boxes, images,
+            ),
+        );
+    } else {
+        crate::logging::log(
+            level,
+            format_args!(
+                "surf: layout failed_phase={} setup_ms={} cascade_ms={} tree_ms={} taffy_ms={} text_svg_ms={} export_ms={} total_ms={}",
+                failed_phase,
+                phases[0], phases[1], phases[2], phases[3], phases[4], phases[5],
+                total_ms,
+            ),
+        );
+    }
+}
+
+struct LayoutLog<'a> {
+    started: Instant,
+    phase_started: Instant,
+    phase_ms: [u128; 6],
+    next_phase: usize,
+    elapsed: Option<Duration>,
+    counts: Option<(usize, usize)>,
+    skip_next_fast: Option<&'a mut bool>,
+}
+
+impl<'a> LayoutLog<'a> {
+    fn new(skip_next_fast: Option<&'a mut bool>) -> Self {
+        let started = Instant::now();
+        Self {
+            started,
+            phase_started: started,
+            phase_ms: [0; 6],
+            next_phase: 0,
+            elapsed: None,
+            counts: None,
+            skip_next_fast,
+        }
+    }
+
+    fn phase(&mut self) {
+        let now = Instant::now();
+        if let Some(slot) = self.phase_ms.get_mut(self.next_phase) {
+            *slot = now.duration_since(self.phase_started).as_millis();
+            self.phase_started = now;
+            self.next_phase += 1;
+        }
+    }
+
+    fn complete(&mut self, boxes: usize, images: usize) {
+        self.elapsed = Some(Instant::now().duration_since(self.started));
+        self.counts = Some((boxes, images));
+    }
+}
+
+impl Drop for LayoutLog<'_> {
+    fn drop(&mut self) {
+        let elapsed = self
+            .elapsed
+            .unwrap_or_else(|| Instant::now().duration_since(self.started));
+        let failed_phase = LAYOUT_PHASES[self.next_phase.min(LAYOUT_PHASES.len() - 1)];
+        emit_layout_log(
+            elapsed,
+            &self.phase_ms,
+            self.counts,
+            failed_phase,
+            self.skip_next_fast.as_deref_mut(),
+        );
+    }
+}
+
+#[cfg(test)]
+mod layout_log_tests {
+    use super::{LayoutLogLevel, layout_log_level};
+    use crate::execution::Duration;
+
+    #[test]
+    fn layout_log_escalates_above_ten_ms() {
+        let ten_ms = Duration::from_millis(10);
+        assert_eq!(layout_log_level(ten_ms, true, None), Some(LayoutLogLevel::Trace));
+        assert_eq!(
+            layout_log_level(ten_ms + Duration::from_nanos(1), true, None),
+            Some(LayoutLogLevel::Info),
+        );
+    }
+
+    #[test]
+    fn fast_layout_logs_alternate_without_skipping_slow_or_failed_passes() {
+        let fast = Duration::from_millis(2);
+        let slow = Duration::from_millis(11);
+        let mut skip_next = false;
+        assert_eq!(
+            layout_log_level(fast, true, Some(&mut skip_next)),
+            Some(LayoutLogLevel::Trace),
+        );
+        assert!(skip_next);
+        assert_eq!(
+            layout_log_level(slow, true, Some(&mut skip_next)),
+            Some(LayoutLogLevel::Info),
+        );
+        assert!(skip_next);
+        assert_eq!(
+            layout_log_level(fast, false, Some(&mut skip_next)),
+            Some(LayoutLogLevel::Trace),
+        );
+        assert!(skip_next);
+        assert_eq!(layout_log_level(fast, true, Some(&mut skip_next)), None);
+        assert!(!skip_next);
+        assert_eq!(
+            layout_log_level(fast, true, Some(&mut skip_next)),
+            Some(LayoutLogLevel::Trace),
+        );
+    }
+}
 
 // Page text grows before measurement and wrapping, independently of viewport
 // pixels, physical distance units, window chrome, and the terminal font.
@@ -219,6 +382,7 @@ pub(super) fn compute(
         false,
         f32::INFINITY,
         &HashMap::new(),
+        None,
     )
 }
 
@@ -228,7 +392,17 @@ pub(super) fn compute_for_render(
     css: &Css,
     viewport: (u32, u32),
 ) -> Result<Export, LayoutError> {
-    compute_for_render_with_scroll(document, css, viewport, &HashMap::new())
+    let mut skip_next_fast = false;
+    export(
+        document,
+        css,
+        viewport,
+        false,
+        false,
+        css.animation_time_ms(),
+        &HashMap::new(),
+        Some(&mut skip_next_fast),
+    )
 }
 
 pub(super) fn compute_for_render_with_scroll(
@@ -236,6 +410,7 @@ pub(super) fn compute_for_render_with_scroll(
     css: &Css,
     viewport: (u32, u32),
     scroll: &HashMap<HtmlId, (f32, f32)>,
+    skip_next_fast: &mut bool,
 ) -> Result<Export, LayoutError> {
     export(
         document,
@@ -245,6 +420,7 @@ pub(super) fn compute_for_render_with_scroll(
         false,
         css.animation_time_ms(),
         scroll,
+        Some(skip_next_fast),
     )
 }
 
@@ -255,7 +431,7 @@ pub(super) fn compute_geometry(
     viewport: (u32, u32),
     scroll: &HashMap<HtmlId, (f32, f32)>,
 ) -> Result<Geometry, LayoutError> {
-    export(document, css, viewport, false, true, css.animation_time_ms(), scroll)
+    export(document, css, viewport, false, true, css.animation_time_ms(), scroll, None)
         .map(|export| Geometry {
             rects: export.node_rects,
             styles: export.computed_styles,
@@ -278,6 +454,7 @@ pub(super) fn compute_at(
         false,
         animation_time_ms,
         &HashMap::new(),
+        None,
     )
 }
 
@@ -289,22 +466,9 @@ fn export(
     include_computed: bool,
     animation_time_ms: f32,
     scroll: &HashMap<HtmlId, (f32, f32)>,
+    skip_next_fast: Option<&mut bool>,
 ) -> Result<Export, LayoutError> {
-    let started = crate::execution::Instant::now();
-    let mut phase_started = started;
-    let mut phase = |name: &str| {
-        let now = crate::execution::Instant::now();
-        crate::logging::log(
-            trueos::logl::level::INFO,
-            format_args!(
-                "surf: layout phase={} elapsed_ms={} total_ms={}",
-                name,
-                now.duration_since(phase_started).as_millis(),
-                now.duration_since(started).as_millis(),
-            ),
-        );
-        phase_started = now;
-    };
+    let mut layout_log = LayoutLog::new(skip_next_fast);
     let calculations = RefCell::new(Vec::new());
     let match_dom = MatchDom::new(document);
     let cascade = CascadeIndex::new(
@@ -333,7 +497,7 @@ fn export(
     let mut variables = vec![Variables::default(); document.nodes.len()];
     let mut root_font_size = DEFAULT_FONT_SIZE;
     let mut animation_end_ms = None;
-    phase("setup");
+    layout_log.phase();
     let mut pending = vec![document.root];
     while let Some(id) = pending.pop() {
         let node = &document.nodes[id];
@@ -551,7 +715,7 @@ fn export(
             pending.extend(node.children.iter().rev().copied());
         }
     }
-    phase("cascade");
+    layout_log.phase();
 
     let mut select_infos: Vec<Option<SelectInfo>> = vec![None; document.nodes.len()];
     let mut select_descendants = vec![false; document.nodes.len()];
@@ -899,7 +1063,7 @@ fn export(
             _ => {}
         }
     }
-    phase("tree");
+    layout_log.phase();
     let root = ids[document.root][0];
     let resolve_calc = |handle: *const (), basis: f32| {
         let values = calculations.borrow();
@@ -965,7 +1129,7 @@ fn export(
         },
         &resolve_calc,
     )?;
-    phase("taffy");
+    layout_log.phase();
     let scroll_extents = if include_computed {
         (0..document.nodes.len())
             .map(|id| {
@@ -1453,7 +1617,7 @@ fn export(
     } else {
         Vec::new()
     };
-    phase("text-svg");
+    layout_log.phase();
     let mut rows = Vec::new();
     let mut rectangles = Vec::new();
     // HTML's root background paints the canvas. With a transparent root,
@@ -1639,7 +1803,7 @@ fn export(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\"><rect width=\"100%\" height=\"100%\" fill=\"#{r:02x}{g:02x}{b:02x}\" fill-opacity=\"{}\"/>",
         viewport.0, extent, viewport.0, extent, f32::from(a) / 255.0
     );
-    let line_rects = rectangles
+    let line_rects: Vec<[f32; 4]> = rectangles
         .iter()
         .map(|&(_, x, y, w, h)| [x, y, w, h])
         .collect();
@@ -1651,7 +1815,8 @@ fn export(
     }
     svg.push_str(&text_svg);
     svg.push_str("</svg>\n");
-    phase("export");
+    layout_log.phase();
+    layout_log.complete(line_rects.len(), image_boxes.len());
     Ok(Export {
         json,
         svg,

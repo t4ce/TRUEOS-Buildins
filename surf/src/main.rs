@@ -96,6 +96,7 @@ struct Surf {
     scripts: scripts::Scripts,
     javascript: Option<javascript::Runtime>,
     layout_attempted: bool,
+    skip_next_fast_layout_log: bool,
     generation: u64,
     layout_generation: Option<u64>,
     published_generation: Option<u64>,
@@ -800,6 +801,7 @@ impl Surf {
                 self.css = css::Css::default();
                 self.scripts = scripts::Scripts::default();
                 self.layout_attempted = false;
+                self.skip_next_fast_layout_log = false;
                 self.generation = self.generation.wrapping_add(1).max(1);
                 self.layout_generation = None;
                 self.published_generation = None;
@@ -1329,24 +1331,15 @@ impl ApplicationHandler for Surf {
                 let (width, height) = self.viewport.extent();
                 javascript.update_viewport(width, height);
             }
-            let started = crate::execution::Instant::now();
             let result = layout::compute_for_render_with_scroll(
                 self.document.as_ref().unwrap(),
                 &self.css,
                 self.viewport.extent(),
                 &self.document_scroll,
+                &mut self.skip_next_fast_layout_log,
             )
             .map_err(|error| error.to_string())
             .and_then(|mut layout| {
-                crate::logging::log(
-                    logl::level::INFO,
-                    format_args!(
-                        "surf: layout complete boxes={} images={} elapsed_ms={}",
-                        layout.line_rects.len(),
-                        layout.image_boxes.len(),
-                        started.elapsed().as_millis()
-                    ),
-                );
                 let prior = (self.layout_generation == Some(self.generation))
                     .then(|| self.viewport.offset())
                     .unwrap_or((0.0, 0.0));
