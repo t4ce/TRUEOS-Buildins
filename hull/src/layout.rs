@@ -150,6 +150,8 @@ pub(super) struct ImageBox {
 }
 
 pub(super) const MAX_IMAGE_EDGE: f32 = 1024.0;
+pub(super) const MAX_LARGE_IMAGE_EDGE: f32 = 4096.0;
+pub(super) const MAX_LARGE_IMAGES: usize = 3;
 const MAX_LAYOUT_LENGTH: f32 = 32_768.0;
 const MAX_DOCUMENT_EDGE: f32 = 1_000_000.0;
 
@@ -844,20 +846,31 @@ fn export(
                 if document.name(id) == "img" && text_metrics[id].paints() {
                     let horizontal = box_layout.border.left + box_layout.padding.left;
                     let vertical = box_layout.border.top + box_layout.padding.top;
+                    let raw_w = box_layout.size.width
+                        - horizontal
+                        - box_layout.border.right
+                        - box_layout.padding.right;
+                    let raw_h = box_layout.size.height
+                        - vertical
+                        - box_layout.border.bottom
+                        - box_layout.padding.bottom;
+                    let edge_cap = if (raw_w > MAX_IMAGE_EDGE || raw_h > MAX_IMAGE_EDGE)
+                        && image_boxes
+                            .iter()
+                            .filter(|img: &&ImageBox| img.rect[2] > MAX_IMAGE_EDGE || img.rect[3] > MAX_IMAGE_EDGE)
+                            .count()
+                            < MAX_LARGE_IMAGES
+                    {
+                        MAX_LARGE_IMAGE_EDGE
+                    } else {
+                        MAX_IMAGE_EDGE
+                    };
                     if let Some(rect) = clip_to_rect(
                         [
                             project_position(left + horizontal),
                             project_position(top + vertical),
-                            (box_layout.size.width
-                                - horizontal
-                                - box_layout.border.right
-                                - box_layout.padding.right)
-                                .clamp(0.0, MAX_IMAGE_EDGE),
-                            (box_layout.size.height
-                                - vertical
-                                - box_layout.border.bottom
-                                - box_layout.padding.bottom)
-                                .clamp(0.0, MAX_IMAGE_EDGE),
+                            raw_w.clamp(0.0, edge_cap),
+                            raw_h.clamp(0.0, edge_cap),
                         ],
                         paint_clip,
                     ) {
@@ -1495,13 +1508,13 @@ fn image_style(style: &mut Style, attrs: &[rp5::Attribute], viewport: (u32, u32)
         .into_option()
         .zip(style.size.height.into_option())
     {
-        let scale = (MAX_IMAGE_EDGE / width.max(height)).min(1.0);
+        let scale = (MAX_LARGE_IMAGE_EDGE / width.max(height)).min(1.0);
         style.size.width = Dimension::from_length(width * scale);
         style.size.height = Dimension::from_length(height * scale);
     }
     for dimension in [&mut style.size.width, &mut style.size.height] {
         if let Some(value) = dimension.into_option() {
-            *dimension = Dimension::from_length(value.clamp(0.0, MAX_IMAGE_EDGE));
+            *dimension = Dimension::from_length(value.clamp(0.0, MAX_LARGE_IMAGE_EDGE));
         }
     }
     for (minimum, maximum, context) in [
@@ -1520,13 +1533,13 @@ fn image_style(style: &mut Style, attrs: &[rp5::Attribute], viewport: (u32, u32)
             minimum
                 .resolve_to_option(context, |_, _| 0.0)
                 .unwrap_or(0.0)
-                .clamp(0.0, MAX_IMAGE_EDGE),
+                .clamp(0.0, MAX_LARGE_IMAGE_EDGE),
         );
         *maximum = LengthPercentageAuto::from_length(
             maximum
                 .resolve_to_option(context, |_, _| 0.0)
-                .unwrap_or(MAX_IMAGE_EDGE)
-                .clamp(0.0, MAX_IMAGE_EDGE),
+                .unwrap_or(MAX_LARGE_IMAGE_EDGE)
+                .clamp(0.0, MAX_LARGE_IMAGE_EDGE),
         );
     }
 }

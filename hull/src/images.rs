@@ -459,8 +459,8 @@ fn request_size([_, _, width, height]: [f32; 4]) -> Option<(u32, u32)> {
         return None;
     }
     Some((
-        width.ceil().min(super::layout::MAX_IMAGE_EDGE) as u32,
-        height.ceil().min(super::layout::MAX_IMAGE_EDGE) as u32,
+        width.ceil().min(super::layout::MAX_LARGE_IMAGE_EDGE) as u32,
+        height.ceil().min(super::layout::MAX_LARGE_IMAGE_EDGE) as u32,
     ))
 }
 

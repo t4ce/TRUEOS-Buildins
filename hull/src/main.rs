@@ -1759,10 +1759,15 @@ const START_PAGE_HTML: &str = r#"<!doctype html>
 <style>
   html { height: 100%; }
   body { background: #d7d7da; color: #281a31; font-family: sans-serif; margin: 0; padding: 24px; box-sizing: border-box; height: 100vh; min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; overflow: hidden; }
-  .backdrop { position: fixed; top: 10vh; left: 10vw; width: 80vw; height: 80vh; }
+  .backdrop { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; }
   .brand-row { width: 100%; display: flex; align-items: center; justify-content: center; gap: 24px; margin-bottom: 18px; }
   .brand-row img { margin: 0; }
   .logo { width: 100%; font-size: 32px; font-weight: bold; letter-spacing: 2px; margin-bottom: 8px; }
+  .os-fade { animation: os-color-fade 3s ease-in-out infinite; }
+  @keyframes os-color-fade {
+    0%, 100% { color: #281a31; }
+    50% { color: rgb(255, 55, 255); }
+  }
   .sub { width: 100%; color: #5d5266; font-size: 14px; margin-bottom: 28px; }
   form { display: flex; align-items: center; justify-content: center; }
   input[type="text"] { width: 320px; padding: 10px 14px; font-size: 15px; border: 1px solid #91869a; border-radius: 6px; background: #f3f1f5; color: #281a31; }
@@ -1778,8 +1783,7 @@ const START_PAGE_HTML: &str = r#"<!doctype html>
     <img src="kernel:bgrt" width="540" height="180" alt="Firmware BGRT logo">
     <img src="kernel:intel-graphics" width="180" height="180" alt="Intel Graphics">
   </div>
-  <div class="logo">TRUEOS · HULL</div>
-  <div class="sub">Embedded start page (no JavaScript)</div>
+  <div class="logo">True<span class="os-fade">OS</span> · HULL</div>
   <form action="https://html.duckduckgo.com/html/" method="get">
     <input type="text" name="q" placeholder="Search the web (DuckDuckGo HTML)..." autofocus>
     <select aria-label="Search provider">
