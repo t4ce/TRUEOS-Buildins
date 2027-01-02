@@ -194,6 +194,47 @@ impl Surf {
         }
     }
 
+    fn refresh_paint_only(&mut self, reason: &'static str) {
+        let Some(layout) = self.layout_export.as_ref() else {
+            self.layout_attempted = false;
+            return;
+        };
+        let scene_images = self.images.scene_images();
+        let image_sources: Vec<_> = scene_images
+            .iter()
+            .map(|image| render::ImageSource {
+                window: image.window,
+                ticket: image.ticket,
+                width: image.size.0,
+                height: image.size.1,
+            })
+            .collect();
+        let atlas_runs: Vec<_> = layout
+            .text_runs
+            .iter()
+            .chain(&layout.tooltip_runs)
+            .cloned()
+            .collect();
+        let needs_atlas = self.render_atlas.as_ref().is_none_or(|atlas| {
+            !atlas.covers_runs(&atlas_runs) || !atlas.covers_images(&image_sources)
+        });
+        if needs_atlas && self.atlas_request.is_none() {
+            match render::RenderAtlas::request(&atlas_runs, &image_sources) {
+                Ok(request) => self.atlas_request = Some(request),
+                Err(error) => crate::logging::log(
+                    logl::level::WARN,
+                    format_args!("surf: render atlas request: {error}"),
+                ),
+            }
+        }
+        self.scene_dirty = true;
+        self.frame_dirty = true;
+        self.redraw_reason = reason;
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
     fn mark_select_dirty(&mut self) {
         self.scene_dirty = true;
         self.frame_dirty = true;
@@ -1088,7 +1129,11 @@ impl ApplicationHandler for Surf {
             match result {
                 Ok(atlas) => {
                     self.render_atlas = Some(atlas);
-                    self.layout_attempted = false;
+                    if self.layout_generation == Some(self.generation) && self.layout_export.is_some() {
+                        self.refresh_paint_only("atlas");
+                    } else {
+                        self.layout_attempted = false;
+                    }
                 }
                 Err(error) => crate::logging::log(
                     logl::level::WARN,
@@ -1315,7 +1360,11 @@ impl ApplicationHandler for Surf {
         // Images and persistence can only begin after this navigation's initial
         // layout and text have successfully published. Neither gates navigation.
         if self.images.poll() {
-            self.layout_attempted = false;
+            if self.layout_generation == Some(self.generation) && self.layout_export.is_some() {
+                self.refresh_paint_only("image");
+            } else {
+                self.layout_attempted = false;
+            }
         }
         if self.published_generation == Some(self.generation) {
             self.snapshot.poll();
@@ -1331,11 +1380,13 @@ impl ApplicationHandler for Surf {
                 let (width, height) = self.viewport.extent();
                 javascript.update_viewport(width, height);
             }
+            let include_svg = self.layout_generation != Some(self.generation);
             let result = layout::compute_for_render_with_scroll(
                 self.document.as_ref().unwrap(),
                 &self.css,
                 self.viewport.extent(),
                 &self.document_scroll,
+                include_svg,
                 &mut self.skip_next_fast_layout_log,
             )
             .map_err(|error| error.to_string())

@@ -379,6 +379,7 @@ pub(super) fn compute(
         css,
         viewport,
         true,
+        true,
         false,
         f32::INFINITY,
         &HashMap::new(),
@@ -398,6 +399,7 @@ pub(super) fn compute_for_render(
         css,
         viewport,
         false,
+        true,
         false,
         css.animation_time_ms(),
         &HashMap::new(),
@@ -410,6 +412,7 @@ pub(super) fn compute_for_render_with_scroll(
     css: &Css,
     viewport: (u32, u32),
     scroll: &HashMap<HtmlId, (f32, f32)>,
+    include_svg: bool,
     skip_next_fast: &mut bool,
 ) -> Result<Export, LayoutError> {
     export(
@@ -417,6 +420,7 @@ pub(super) fn compute_for_render_with_scroll(
         css,
         viewport,
         false,
+        include_svg,
         false,
         css.animation_time_ms(),
         scroll,
@@ -431,7 +435,7 @@ pub(super) fn compute_geometry(
     viewport: (u32, u32),
     scroll: &HashMap<HtmlId, (f32, f32)>,
 ) -> Result<Geometry, LayoutError> {
-    export(document, css, viewport, false, true, css.animation_time_ms(), scroll, None)
+    export(document, css, viewport, false, false, true, css.animation_time_ms(), scroll, None)
         .map(|export| Geometry {
             rects: export.node_rects,
             styles: export.computed_styles,
@@ -451,6 +455,7 @@ pub(super) fn compute_at(
         css,
         viewport,
         false,
+        true,
         false,
         animation_time_ms,
         &HashMap::new(),
@@ -463,6 +468,7 @@ fn export(
     css: &Css,
     viewport: (u32, u32),
     diagnostics: bool,
+    include_svg: bool,
     include_computed: bool,
     animation_time_ms: f32,
     scroll: &HashMap<HtmlId, (f32, f32)>,
@@ -1316,13 +1322,15 @@ fn export(
                         + (box_layout.size.height - font_size) * 0.5
                         + font_size * 0.8;
                     let color = text_metrics[id].paint_color([107, 122, 140, 255]);
-                    let [r, g, b, a] = color;
-                    let _ = write!(
-                        text_svg,
-                        "<text x=\"{x}\" y=\"{y}\" font-size=\"{font_size}\" font-family=\"monospace\" fill=\"#{r:02x}{g:02x}{b:02x}\" fill-opacity=\"{}\" xml:space=\"preserve\" textLength=\"{length}\" lengthAdjust=\"spacingAndGlyphs\">{}</text>",
-                        f32::from(a) / 255.0,
-                        xml_escape(label)
-                    );
+                    if include_svg {
+                        let [r, g, b, a] = color;
+                        let _ = write!(
+                            text_svg,
+                            "<text x=\"{x}\" y=\"{y}\" font-size=\"{font_size}\" font-family=\"monospace\" fill=\"#{r:02x}{g:02x}{b:02x}\" fill-opacity=\"{}\" xml:space=\"preserve\" textLength=\"{length}\" lengthAdjust=\"spacingAndGlyphs\">{}</text>",
+                            f32::from(a) / 255.0,
+                            xml_escape(label)
+                        );
+                    }
                     text_runs.push(TextRun {
                         text: label.to_owned(),
                         x,
@@ -1393,14 +1401,16 @@ fn export(
                             }
                         }
                         let color = context.metrics.paint_color(context.metrics.color);
-                        let [r, g, b, a] = color;
-                        let _ = write!(
-                            text_svg,
-                            "<text x=\"{x}\" y=\"{y}\" font-size=\"{}\" font-family=\"monospace\" fill=\"#{r:02x}{g:02x}{b:02x}\" fill-opacity=\"{}\" xml:space=\"preserve\" textLength=\"{length}\" lengthAdjust=\"spacingAndGlyphs\">{}</text>",
-                            context.metrics.font_size,
-                            f32::from(a) / 255.0,
-                            xml_escape(line)
-                        );
+                        if include_svg {
+                            let [r, g, b, a] = color;
+                            let _ = write!(
+                                text_svg,
+                                "<text x=\"{x}\" y=\"{y}\" font-size=\"{}\" font-family=\"monospace\" fill=\"#{r:02x}{g:02x}{b:02x}\" fill-opacity=\"{}\" xml:space=\"preserve\" textLength=\"{length}\" lengthAdjust=\"spacingAndGlyphs\">{}</text>",
+                                context.metrics.font_size,
+                                f32::from(a) / 255.0,
+                                xml_escape(line)
+                            );
+                        }
                         text_runs.push(TextRun {
                             text: line.clone(),
                             x,
@@ -1424,14 +1434,16 @@ fn export(
                             + (line_height - context.metrics.font_size) / 2.0
                             + context.metrics.font_size * 0.8;
                         let color = context.metrics.paint_color(context.metrics.color);
-                        let [r, g, b, a] = color;
-                        let _ = write!(
-                            text_svg,
-                            "<text x=\"{x}\" y=\"{y}\" font-size=\"{}\" font-family=\"monospace\" fill=\"#{r:02x}{g:02x}{b:02x}\" fill-opacity=\"{}\" xml:space=\"preserve\" textLength=\"{length}\" lengthAdjust=\"spacingAndGlyphs\">{}</text>",
-                            context.metrics.font_size,
-                            f32::from(a) / 255.0,
-                            xml_escape(chevron)
-                        );
+                        if include_svg {
+                            let [r, g, b, a] = color;
+                            let _ = write!(
+                                text_svg,
+                                "<text x=\"{x}\" y=\"{y}\" font-size=\"{}\" font-family=\"monospace\" fill=\"#{r:02x}{g:02x}{b:02x}\" fill-opacity=\"{}\" xml:space=\"preserve\" textLength=\"{length}\" lengthAdjust=\"spacingAndGlyphs\">{}</text>",
+                                context.metrics.font_size,
+                                f32::from(a) / 255.0,
+                                xml_escape(chevron)
+                            );
+                        }
                         text_runs.push(TextRun {
                             text: chevron.to_owned(),
                             x,
@@ -1798,23 +1810,28 @@ fn export(
             include(rect);
         }
     }
-    let extent = project_extent(document_height);
-    let mut svg = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\"><rect width=\"100%\" height=\"100%\" fill=\"#{r:02x}{g:02x}{b:02x}\" fill-opacity=\"{}\"/>",
-        viewport.0, extent, viewport.0, extent, f32::from(a) / 255.0
-    );
     let line_rects: Vec<[f32; 4]> = rectangles
         .iter()
         .map(|&(_, x, y, w, h)| [x, y, w, h])
         .collect();
-    for (id, left, top, width, height) in rectangles {
-        let _ = write!(
-            svg,
-            "<rect x=\"{left}\" y=\"{top}\" width=\"{width}\" height=\"{height}\" fill=\"none\" stroke=\"magenta\" stroke-width=\"1\"><title>node {id}</title></rect>"
+    let svg = if include_svg {
+        let extent = project_extent(document_height);
+        let mut svg = format!(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" viewBox=\"0 0 {} {}\"><rect width=\"100%\" height=\"100%\" fill=\"#{r:02x}{g:02x}{b:02x}\" fill-opacity=\"{}\"/>",
+            viewport.0, extent, viewport.0, extent, f32::from(a) / 255.0
         );
-    }
-    svg.push_str(&text_svg);
-    svg.push_str("</svg>\n");
+        for (id, left, top, width, height) in rectangles {
+            let _ = write!(
+                svg,
+                "<rect x=\"{left}\" y=\"{top}\" width=\"{width}\" height=\"{height}\" fill=\"none\" stroke=\"magenta\" stroke-width=\"1\"><title>node {id}</title></rect>"
+            );
+        }
+        svg.push_str(&text_svg);
+        svg.push_str("</svg>\n");
+        svg
+    } else {
+        String::new()
+    };
     layout_log.phase();
     layout_log.complete(line_rects.len(), image_boxes.len());
     Ok(Export {
